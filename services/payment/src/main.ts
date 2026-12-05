@@ -1,9 +1,9 @@
 import { verifySignature } from "@ph/shared";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { startConsumers } from "./consumers.js";
 import { bootPayment } from "./deps.js";
-import { applySignal, startPayment } from "./payments.js";
+import { applySignal, EXAM_FEE, OBJECTION, startPayment } from "./payments.js";
 import { feeAccounts, paymentAttempts, refunds } from "./schema.js";
 
 const { svc, deps } = await bootPayment("payment", 4002);
@@ -15,22 +15,25 @@ await startConsumers(broker, db, clock);
 
 const uuidParam = (v: unknown) => z.uuid().parse(v);
 
-app.get("/fees/:applicantId", async (req, res) => {
-  const [row] = await db.select().from(feeAccounts).where(eq(feeAccounts.applicantId, uuidParam(req.params.applicantId)));
-  if (!row) return void res.status(404).json({ error: "not found" });
-  res.json(row);
-});
-
-app.post("/fees/:applicantId/pay", async (req, res) => {
-  const { status, attempt } = await startPayment(deps, uuidParam(req.params.applicantId));
-  res.status(status).json({
-    attemptId: attempt.id,
-    status: attempt.status,
-    amountPaise: attempt.amountPaise,
-    // In the demo the "payment page" is the simulator's pay endpoint.
-    payUrl: `/sim/pay/${attempt.id}`,
+// The exam fee (per applicant) and objection fees (per objection id) share one payment flow.
+for (const [base, purpose] of [["/fees", EXAM_FEE], ["/objection-fees", OBJECTION]] as const) {
+  app.get(`${base}/:id`, async (req, res) => {
+    const [row] = await db.select().from(feeAccounts).where(and(eq(feeAccounts.applicantId, uuidParam(req.params.id)), eq(feeAccounts.purpose, purpose)));
+    if (!row) return void res.status(404).json({ error: "not found" });
+    res.json(row);
   });
-});
+
+  app.post(`${base}/:id/pay`, async (req, res) => {
+    const { status, attempt } = await startPayment(deps, uuidParam(req.params.id), purpose);
+    res.status(status).json({
+      attemptId: attempt.id,
+      status: attempt.status,
+      amountPaise: attempt.amountPaise,
+      // In the demo the "payment page" is the simulator's pay endpoint.
+      payUrl: `/sim/pay/${attempt.id}`,
+    });
+  });
+}
 
 app.get("/payments/attempts/:attemptId", async (req, res) => {
   const id = uuidParam(req.params.attemptId);

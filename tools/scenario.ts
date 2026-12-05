@@ -9,7 +9,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
-import { closeAll, eventually, Fatal, http, redis, rng, URL } from "./runner/env.js";
+import { closeAll, eventually, Fatal, http, pg, redis, rng, URL } from "./runner/env.js";
 import { killAndRestart } from "./runner/docker.js";
 import { checkInvariants, printChecks } from "./runner/invariants.js";
 
@@ -138,6 +138,79 @@ async function s7(c: Ctx) {
 
 const keyFor = (shift: number) => Array.from({ length: 150 }, (_, i) => ({ accept: ["ABCD"[(i * 7 + shift) % 4]!] }));
 
+/** Runs fn over items, `width` at a time. */
+async function inParallel<T>(items: T[], fn: (t: T) => Promise<void>, width = 50) {
+  let next = 0;
+  await Promise.all(Array.from({ length: width }, async () => { while (next < items.length) await fn(items[next++]!); }));
+}
+
+/** Scenario 9 (scaled with --size): objections filed and paid through a faulty gateway; upheld ones refunded exactly once. */
+async function s9(c: Ctx) {
+  const n = Number(values.size ?? 1200), Q = 20;
+  const S = (p: string) => `${URL.scoring}${p}`;
+  const upheldQs = new Set<number>(); while (upheldQs.size < 6) upheldQs.add(1 + Math.floor(c.r() * Q));
+  await http("POST", S("/admin/keys"), { exam: c.ns, shift: 1, answers: keyFor(1), reason: "provisional key" });
+  log(`filing ${n} objections over questions 1-${Q}`);
+  const objs = Array.from({ length: n }, (_, i) => ({ i, question: 1 + (i % Q), id: "", attemptId: "" }));
+  const fileOne = (o: (typeof objs)[number]) => http("POST", S("/objections"),
+    { candidateId: `${c.ns}-c${o.i}`, exam: c.ns, shift: 1, question: o.question, keyVersion: 1, claim: "another option is also correct" });
+  await inParallel(objs, async (o) => {
+    const r = await fileOne(o);
+    if (r.status !== 201) throw new Error(`filing objection ${o.i}: ${r.status} ${JSON.stringify(r.json)}`);
+    o.id = r.json.id;
+  });
+  must((await fileOne(objs[0]!)).json.id === objs[0]!.id, `${n} objections filed; filing one again returns the same objection`);
+  const ids = objs.map((o) => o.id);
+  await eventually(async () => (await pg("payment").query(`select count(*)::int n from fee_accounts where applicant_id = any($1::uuid[])`, [ids])).rows[0].n === n,
+    120_000, "payment to open a fee account per objection");
+
+  const late = 500 + Math.floor(c.r() * 1500), slow = objs.slice(0, Math.max(1, Math.ceil(n * 0.05)));
+  const pay = async (o: (typeof objs)[number]) => {
+    const r = await http("POST", `${URL.pay}/objection-fees/${o.id}/pay`, {});
+    if (r.json?.status !== "initiated") throw new Error(`paying objection ${o.i}: ${r.status} ${JSON.stringify(r.json)}`);
+    if (o.attemptId && o.attemptId !== r.json.attemptId) throw new Error(`objection ${o.i}: a retry opened a second attempt`);
+    o.attemptId = r.json.attemptId;
+  };
+  try {
+    await http("POST", `${URL.gw}/sim/faults`, { createTimeoutMs: 4000, callbackCopies: 2, lateCopyDelayMs: late });
+    log(`fault: gateway create times out for the first ${slow.length} payments; every success callback is sent twice, the second ${late} ms late`);
+    await inParallel(slow, pay);
+    await inParallel(slow, pay); // the candidate clicks pay again after the timeout
+    must(true, `${slow.length} timed-out payments retried: each reused its attempt`);
+    await http("POST", `${URL.gw}/sim/faults`, { createTimeoutMs: 0 });
+    await inParallel(objs.slice(slow.length), pay);
+    await inParallel(objs, async (o) => { await http("POST", `${URL.gw}/sim/pay/${o.attemptId}`, { outcome: "success" }); });
+    const paid = await eventually(async () => {
+      const k = (await http("GET", S(`/admin/objections?exam=${c.ns}&shift=1&limit=1`))).json.counts;
+      return k.paid === n && k;
+    }, 300_000, "every objection paid");
+    must(paid.paid === n, `all ${n} objections paid`);
+    await sleep(late + 1500); // the late duplicate callbacks land
+  } finally {
+    await http("POST", `${URL.gw}/sim/faults`, { createTimeoutMs: 0, callbackCopies: 1, lateCopyDelayMs: 0 });
+  }
+
+  for (let q = 1; q <= Q; q++) {
+    const r = await http("POST", S("/admin/objections/decisions"), { exam: c.ns, shift: 1, question: q, upheld: upheldQs.has(q), reason: upheldQs.has(q) ? "key corrected" : "key stands" });
+    if (r.status !== 200) throw new Error(`deciding q${q}: ${r.status} ${JSON.stringify(r.json)}`);
+  }
+  const [uq] = [...upheldQs];
+  const dup = await http("POST", S("/admin/objections/decisions"), { exam: c.ns, shift: 1, question: uq, upheld: true, reason: "key corrected" });
+  must(dup.json?.decided === 0, `experts upheld q${[...upheldQs].sort((a, b) => a - b).join(", q")}, rejected the rest; repeating q${uq}'s decision changed nothing`);
+
+  const upheld = objs.filter((o) => upheldQs.has(o.question)), rejected = objs.filter((o) => !upheldQs.has(o.question));
+  const refunded = (list: typeof objs) => pg("payment").query(`select count(*)::int n from refunds where status = 'refunded' and attempt_id = any($1::uuid[])`,
+    [list.map((o) => o.attemptId)]).then((r) => r.rows[0].n as number);
+  await eventually(async () => (await refunded(upheld)) === upheld.length, 600_000, `${upheld.length} upheld objections refunded`);
+  await sleep(3000); // any wrong extra refund has time to show up
+  const ledger = (await http("GET", `${URL.gw}/sim/ledger`)).json as { charges: { attemptId: string }[]; refunds: { attemptId: string }[] };
+  const count = (xs: { attemptId: string }[]) => xs.reduce((m, x) => m.set(x.attemptId, (m.get(x.attemptId) ?? 0) + 1), new Map<string, number>());
+  const [charges, refunds] = [count(ledger.charges), count(ledger.refunds)];
+  must(objs.every((o) => charges.get(o.attemptId) === 1), `gateway: each of the ${n} objections charged ₹100 exactly once`);
+  must(upheld.every((o) => refunds.get(o.attemptId) === 1), `gateway: each of the ${upheld.length} upheld objections refunded exactly once`);
+  must(rejected.every((o) => !refunds.has(o.attemptId)) && (await refunded(rejected)) === 0, `gateway: none of the ${rejected.length} rejected objections refunded`);
+}
+
 /** Scenarios 10 + 16 (and 11 with crash=true): sheets → review → normalise → revised key → re-score → re-normalise. */
 async function s10(c: Ctx, crash = false) {
   const n = Number(values.size ?? (crash ? 1500 : 200));
@@ -193,6 +266,7 @@ const SCENARIOS: Record<string, { title: string; run: (c: Ctx) => Promise<unknow
   "2": { title: "allocation (scaled down, --size), worker killed, rerun identical", run: s2 },
   "4": { title: "admit card release, worker crash + SIGKILL, no gaps or duplicates", run: s4 },
   "7": { title: "hub upload breaks and resumes; same batch uploaded twice", run: s7 },
+  "9": { title: "objections filed and paid (--size, default 1200) through gateway faults; upheld refunded exactly once", run: s9 },
   "10": { title: "revised key: 3 changed, 1 dropped; re-score, re-normalise, explain (includes 8 and 16)", run: (c) => s10(c) },
   "11": { title: "scoring worker killed mid re-score", run: (c) => s10(c, true) },
   "16": { title: "corrupt sheet images reported, nothing blocked (runs scenario 10)", run: (c) => s10(c) },
@@ -202,11 +276,11 @@ async function main() {
   if (which === "help" || (!SCENARIOS[which] && which !== "check" && which !== "all")) {
     console.log("usage: runner <scenario|all|check> [--seed N] [--size N]\n");
     for (const [k, v] of Object.entries(SCENARIOS)) console.log(`  ${k.padEnd(3)} ${v.title}`);
-    console.log("  all run 1, 2, 4, 7, 10, 11 in order\n  check  only check the invariants");
+    console.log("  all run 1, 2, 4, 7, 9, 10, 11 in order\n  check  only check the invariants");
     return which === "help";
   }
   await redis.connect();
-  const list = which === "all" ? ["1", "2", "4", "7", "10", "11"] : which === "check" ? [] : [which];
+  const list = which === "all" ? ["1", "2", "4", "7", "9", "10", "11"] : which === "check" ? [] : [which];
   let ok = true;
   for (const s of list) {
     const run = await redis.incr(`runner:${s}:${seed}`);

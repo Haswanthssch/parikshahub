@@ -15,7 +15,7 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 | C7 | README, solution, openapi, events docs | — | Critical | solution.md done (D1); rest in D2 |
 | H1 | Results read model + publication minute | S12, I6 | High | todo |
 | H2 | Notifications + SMS/WhatsApp simulators | S13, I9 | High | todo |
-| H3 | Objections + refunds | S9, I1 | High | todo |
+| H3 | Objections + refunds (O1) | S9, I1 | High | done |
 | H4 | Corrupt sheet → DLQ + alert | S16 | High | done (alert row) |
 | H5 | Centre cancellation | S3 | High | todo |
 | H6 | ~~Deployment~~ (dropped by Algohire), local k6 load test, operations doc, role UI | — | High | todo |
@@ -100,6 +100,11 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - the checker now proves exactly that nobody is dropped
   - ADR 0005 #7–10 record the shift split, fallback, WhatsApp rate and start time
 - D1 `docs/solution.md` written: minimum level complete.
+
+- O1 answer key objections (2026-12-05), see `docs/learn/10-objections.md`:
+  - scoring files objections (one per candidate and question, only against provisional key v1 while it is the latest) and decides per question; payment takes ₹100 per objection through the same gateway flow and refunds upheld ones exactly once (refund unique per attempt, `refundId` at the gateway)
+  - pure `nextStatus()` with a property test; a DB property test (random interleavings of duplicated payments and repeated decisions, 25 runs) on a scratch DB; payment integration test (duplicate callback, triple `objection.upheld` → one refund)
+  - invariant 1 checker now covers objections; scenario 9 in the runner (`--size`, default 1200); e2e `objections.test.ts` (not yet run by the author: needs the stack)
 
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.

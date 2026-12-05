@@ -43,8 +43,8 @@ Delivery rules:
 - **Consumers:** `registration.fee-settled` (registration) sets `applications.fee_settled = true`. Naturally idempotent.
 
 ### `payment.refund-requested.v1`
-- **Producer:** payment, when a second successful charge is detected for an applicant who already paid.
-- **Payload:** `{ refundId: uuid, attemptId: uuid, applicantId: uuid, amountPaise: int, reason: "duplicate_charge" }`
+- **Producer:** payment, when a second successful charge is detected for an applicant who already paid, or when an objection is upheld (`objection.upheld.v1`).
+- **Payload:** `{ refundId: uuid, attemptId: uuid, applicantId: uuid, amountPaise: int, reason: "duplicate_charge" | "objection_upheld" }`. For an objection fee `applicantId` is the objection id.
 - **Consumers:** `payment.refund-worker` (payment refund worker).
   - It calls the gateway `POST /refunds` with `refundId` as the idempotency key; a gateway error or timeout → broker retry tiers.
   - It moves the refund `requested → refunded` once.
@@ -106,6 +106,21 @@ Delivery rules:
 - **Producer:** scoring, with each new normalisation version.
 - **Payload:** `{ exam, normalisationVersion, keyVersions, candidates }`
 - **Consumers:** results (R1).
+
+### `objection.filed.v1`
+- **Producer:** scoring (`POST /objections`), in the same transaction as the objection row. Once per objection: filing again returns the same one and emits nothing.
+- **Payload:** `{ objectionId: uuid, candidateId, exam, shift, question }`
+- **Consumer:** `payment.objection-filed` (payment, inbox). Opens the objection's fee account: purpose `objection`, keyed by the objection id, 10000 paise (₹100), `awaiting_payment`. Paid through `POST /objection-fees/:objectionId/pay`, the same gateway flow as the exam fee.
+
+### `objection-fee.settled.v1`
+- **Producer:** payment, when an objection fee's attempt becomes its one successful payment (instead of `fee.settled.v1`).
+- **Payload:** `{ objectionId: uuid, attemptId: uuid, amountPaise: int }`
+- **Consumer:** `scoring.objection-paid` (scoring worker). Moves the objection `awaiting_payment → paid`; if its question was already decided, applies that decision at once. Redelivery-safe (only an unpaid objection changes).
+
+### `objection.upheld.v1`
+- **Producer:** scoring, once per objection, when a paid objection becomes `upheld` (`POST /admin/objections/decisions`, or a payment arriving after the question was upheld).
+- **Payload:** `{ objectionId: uuid, candidateId, exam, shift, question, attemptId: uuid }`
+- **Consumer:** `payment.objection-upheld` (payment, inbox). Inserts one refund for the objection's successful attempt (unique per attempt, reason `objection_upheld`) and emits `payment.refund-requested.v1`; the refund worker pays it back once. A rejected objection emits nothing.
 
 ## Unrouted events
 - The `ph.events` exchange has the alternate exchange `ph.unrouted` (fanout) → queue `ph.unrouted`, max length 100,000, oldest dropped first.

@@ -27,11 +27,36 @@ async function i1(): Promise<Check> {
     group by p.applicant_id having count(*) - (select count(*) from refunds r join payment_attempts p2 on p2.id = r.attempt_id
       where p2.applicant_id = p.applicant_id and p2.purpose = 'exam_fee' and r.status = 'refunded') > 1) x`);
   const succeeded = (await one<{ n: number }>("payment", `select count(*)::int n from payment_attempts where purpose = 'exam_fee' and status = 'succeeded'`)).n;
-  const ok = !over.length && !unknown && dbSide.n === 0;
+  // Objections (scenario 9): every upheld objection's fee refunded exactly once, rejected ones never.
+  const decided = await rows<{ id: string; status: string; attempt_id: string; old: boolean }>("scoring",
+    `select id, status, attempt_id, decided_at < now() - interval '2 minutes' old from objections where status in ('upheld', 'rejected')`);
+  const objRefunds = new Map((await rows<{ attempt_id: string; status: string }>("payment",
+    `select attempt_id, status from refunds where reason = 'objection_upheld'`)).map((r) => [r.attempt_id, r.status]));
+  const upheld = decided.filter((o) => o.status === "upheld");
+  const upheldAttempts = new Set(upheld.map((o) => o.attempt_id));
+  const late = upheld.filter((o) => o.old && objRefunds.get(o.attempt_id) !== "refunded").length; // >2 min: not just in flight
+  const inFlight = upheld.filter((o) => !o.old && objRefunds.get(o.attempt_id) !== "refunded").length;
+  const wrong = [...objRefunds.keys()].filter((a) => !upheldAttempts.has(a)).length; // refunded without an upheld decision
+  // Gateway side: per objection, charges minus refunds is 0 or 1 (0 once upheld and refunded); no attempt refunded twice.
+  const objNet = new Map<string, number>(), refundsPerAttempt = new Map<string, number>();
+  for (const c of ledger.charges) { const a = byId.get(c.attemptId); if (a?.purpose === "objection") objNet.set(a.applicant_id, (objNet.get(a.applicant_id) ?? 0) + 1); }
+  for (const r of ledger.refunds) {
+    const a = byId.get(r.attemptId);
+    if (a?.purpose !== "objection") continue;
+    objNet.set(a.applicant_id, (objNet.get(a.applicant_id) ?? 0) - 1);
+    refundsPerAttempt.set(r.attemptId, (refundsPerAttempt.get(r.attemptId) ?? 0) + 1);
+  }
+  const objOff = [...objNet.values()].filter((n) => n < 0 || n > 1).length;
+  const twice = [...refundsPerAttempt.values()].filter((n) => n > 1).length;
+  // Only objections the ledger still knows (it is emptied by /sim/reset).
+  const upheldCharged = upheld.filter((o) => o.old && objNet.has(o.id) && objNet.get(o.id) !== 0).length;
+  const ok = !over.length && !unknown && dbSide.n === 0 && !late && !wrong && !objOff && !twice && !upheldCharged;
   // The gateway ledger is in the simulator's memory: /sim/reset or a restart empties it.
   const gwNote = ledger.charges.length === 0 && succeeded > 0 ? " (gateway ledger was reset: gateway side unchecked)" : "";
-  return { invariant: "1 fee charged at most once", status: ok ? "PASS" : "FAIL",
-    detail: `gateway: ${net.size} applicants charged, ${over.length} net >1, ${unknown} charges unknown to payment${gwNote}; payment DB: ${dbSide.n} applicants with >1 kept; objection refunds: N/A (not built)` };
+  return { invariant: "1 fee charged at most once; upheld objection refunded once", status: ok ? "PASS" : "FAIL",
+    detail: `gateway: ${net.size} applicants charged, ${over.length} net >1, ${unknown} charges unknown to payment${gwNote}; payment DB: ${dbSide.n} applicants with >1 kept; ` +
+      `objections: ${upheld.length} upheld (${late} not refunded after 2 min, ${inFlight} in flight), ${decided.length - upheld.length} rejected, ${wrong} refunds without an upheld decision; ` +
+      `gateway: ${objNet.size} objections charged, ${objOff} net not 0/1, ${twice} attempts refunded twice, ${upheldCharged} upheld still net charged` };
 }
 
 async function i2(): Promise<Check> {

@@ -17,4 +17,8 @@ export const TOPOLOGY: QueueSpec[] = [
   { queue: "scoring.sheet-received", bindings: ["sheet.received.v1"] },
   { queue: "scoring.key-published", bindings: ["answer-key.published.v1"] },
   { queue: "scoring.rescore", bindings: ["scoring.rescore-requested.v1"] },
+  // Answer key objections: scoring files and decides, payment takes and refunds the ₹100 fee.
+  { queue: "payment.objection-filed", bindings: ["objection.filed.v1"] },
+  { queue: "payment.objection-upheld", bindings: ["objection.upheld.v1"] },
+  { queue: "scoring.objection-paid", bindings: ["objection-fee.settled.v1"] },
 ];
