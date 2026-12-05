@@ -1,0 +1,67 @@
+import { fileURLToPath } from "node:url";
+import { appendOutbox, bootService, HttpError, makeEvent } from "@ph/shared";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import { applications } from "./schema.js";
+
+const svc = await bootService({
+  name: "registration",
+  database: "registration",
+  migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)),
+  port: Number(process.env.PORT ?? 4001),
+});
+const { app, db, clock } = svc;
+
+const NewApplication = z.object({
+  fullName: z.string().trim().min(1).max(200),
+  dob: z.iso.date(),
+  districtPrefs: z
+    .array(z.number().int().min(1).max(30))
+    .length(3)
+    .refine((p) => new Set(p).size === 3, "district preferences must be distinct"),
+  needsGroundFloor: z.boolean(),
+  needsScribe: z.boolean(),
+  feeWaiver: z.boolean(),
+});
+type NewApplication = z.infer<typeof NewApplication>;
+
+const sameRequest = (row: typeof applications.$inferSelect, b: NewApplication) =>
+  row.fullName === b.fullName && row.dob === b.dob && row.districtPrefs.join() === b.districtPrefs.join() &&
+  row.needsGroundFloor === b.needsGroundFloor && row.needsScribe === b.needsScribe && row.feeWaiver === b.feeWaiver;
+
+/**
+ * Submit an application. The Idempotency-Key makes client retries safe: the same key returns the
+ * original application; the same key with a different body is a 409. The row and its
+ * application.submitted event commit together (outbox).
+ */
+app.post("/applications", async (req, res) => {
+  const key = req.header("idempotency-key");
+  if (!key || key.length > 200) throw new HttpError(400, "Idempotency-Key header is required");
+  const body = NewApplication.parse(req.body);
+
+  const result = await db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(applications)
+      .values({ ...body, idempotencyKey: key, appliedAt: clock.now() })
+      .onConflictDoNothing({ target: applications.idempotencyKey })
+      .returning();
+    if (created) {
+      await appendOutbox(tx, makeEvent({
+        type: "application.submitted",
+        version: 1,
+        aggregateId: created.id,
+        producer: "registration",
+        payload: { applicationId: created.id, feeWaiver: created.feeWaiver },
+      }, clock));
+      return { status: 201, row: created };
+    }
+    const [existing] = await tx.select().from(applications).where(eq(applications.idempotencyKey, key));
+    if (!existing || !sameRequest(existing, body)) throw new HttpError(409, "Idempotency-Key was already used with a different request");
+    return { status: 200, row: existing };
+  });
+
+  const { idempotencyKey: _k, ...publicRow } = result.row;
+  res.status(result.status).json(publicRow);
+});
+
+svc.listen();

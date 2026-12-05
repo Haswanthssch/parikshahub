@@ -7,3 +7,5 @@ export * from "./outbox.js";
 export * from "./inbox.js";
 export * from "./broker.js";
 export * from "./consumer.js";
+export * from "./http.js";
+export * from "./service.js";

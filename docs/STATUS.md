@@ -5,7 +5,7 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 ## Backlog
 | ID | Item | Scenarios / invariants | Priority | State |
 |---|---|---|---|---|
-| C0 | Foundation: compose, outbox, inbox, broker retry/DLQ, trace, clock, skeleton | arch | Critical | in progress |
+| C0 | Foundation: compose, outbox, inbox, broker retry/DLQ, trace, clock, skeleton | arch | Critical | done |
 | C1 | Payment + gateway simulator | S1, I1 | Critical | todo |
 | C2 | Allocation worker + property test | S2, I2, I3 | Critical | todo |
 | C3 | Admit cards + object store + QR | S4, S5, S6, I8 | Critical | todo |
@@ -24,5 +24,10 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 ## Done
 - C0 Task 1: infra compose (Postgres with 6 DBs, Redis, RabbitMQ, SeaweedFS) healthy via `docker compose up -d --wait`.
 
+- C0 Tasks 2-4: shared envelope, trace, logger, clock, outbox relay, inbox, RabbitMQ topology with tiered retry and DLQ, idempotent consumer (20 tests).
+- C0 Task 5: registration -> payment walking skeleton; `docker compose down -v && docker compose up -d --build --wait && docker compose run --rm tests` gives 26/26 from clean state.
+- Manual crash check (2026-12-05): killed payment-api (Exited 137), submitted 3 applications, restarted; all 3 fee accounts appeared. The events waited in `payment.application-submitted`.
+
 ## Known issues / risks
+- On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.
 - Local S3 gateway is anonymous; deployment must configure identities.
