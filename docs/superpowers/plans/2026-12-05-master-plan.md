@@ -105,6 +105,7 @@ Common to every block:
   - seats ≤ capacity;
   - one valid card per seated applicant;
   - every received sheet has a mark.
+- **Cross-service count:** scan's sheets = scoring's sheets per exam, and every DLQ is empty (a dead-lettered `sheet.received` is otherwise invisible).
 - **Output:** a pass/fail table, with exit code 1 on any failure.
 - Scenarios with an automated e2e test reuse the same steps.
 
@@ -113,6 +114,11 @@ Common to every block:
   - The results service pulls the final normalised marks and the candidates' tie-break data (DOB, wrong count) through internal APIs, builds the merit list and stores it **hidden**.
   - At `publishAt` (settable clock) it becomes visible to everyone at once, and Redis serves the lookups.
   - Before that minute every lookup gets "not yet", including for staff (invariant 6).
+- **Publication gate (from the C5 review):** refuse unless all four hold:
+  1. scan reports every manifest received, with no conflicts;
+  2. scoring has no corrupt or needs-review sheets;
+  3. the chosen normalisation's input hash equals a fresh recompute;
+  4. every shift's key is marked final.
 - **Corrections (invariant 7):** every correction is revision n+1 with a reason; the previous revisions stay visible.
 - **Merit:** normalised marks descending, then fewer wrong answers, then earlier DOB.
 - **Resilience:** lookups never call scoring, so they keep working with scoring stopped (scenario 12).

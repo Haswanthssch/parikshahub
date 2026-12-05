@@ -5,6 +5,8 @@ export { inbox, outbox } from "@ph/shared/tables";
 /** A hub's batch: its manifest is fixed once declared (same id + different manifest = 409). */
 export const batches = pgTable("batches", {
   id: text("id").primaryKey(),
+  /** Which exam sitting the sheets belong to; scoring keeps exams apart. */
+  exam: text("exam").notNull().default("pariksha-2026"),
   hubId: text("hub_id").notNull(),
   shift: integer("shift").notNull(),
   manifestSha: text("manifest_sha").notNull(),
@@ -22,6 +24,7 @@ export const batchSheets = pgTable("batch_sheets", {
 export const sheets = pgTable("sheets", {
   sheetId: text("sheet_id").primaryKey(),
   batchId: text("batch_id").notNull(),
+  exam: text("exam").notNull().default("pariksha-2026"),
   hubId: text("hub_id").notNull(),
   shift: integer("shift").notNull(),
   sha256: text("sha256").notNull(),

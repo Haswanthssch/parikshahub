@@ -89,9 +89,23 @@ Delivery rules:
 
 ### `sheet.received.v1`
 - **Producer:** scan (`PUT /hub/batches/:batchId/sheets/:sheetId`), in the same transaction as the sheet row. The image is already in S3 at `objectKey`.
-- **Payload:** `{ sheetId, sheetVersion, batchId, hubId, shift, objectKey, sha256 }`. `sheetVersion` is 1 as uploaded, and n+1 after a staff replacement of a damaged image (`PUT /admin/scan/sheets/:id/replacement`, with an `x-reason` header and an audit row). Scoring uses the highest version.
+- **Payload:** `{ sheetId, sheetVersion, exam, batchId, hubId, shift, objectKey, sha256 }`. `sheetVersion` is 1 as uploaded, and n+1 after a staff replacement of a damaged image (`PUT /admin/scan/sheets/:id/replacement`, with an `x-reason` header and an audit row). Scoring uses the highest version.
 - **Guarantee:** exactly one per sheet version, however many times or in how many batches it is uploaded (sheet id primary key; property-tested under random duplicate, concurrent, tampered and crash sequences).
 - **Consumers:** scoring (C5).
+
+### `answer-key.published.v1`
+- **Producer:** scoring (`POST /admin/keys`), in the same transaction as the new key version.
+- **Payload:** `{ exam, shift, keyVersion }`
+- **Consumer:** scoring worker (`scoring.key-published`). It enumerates the shift's readable sheets once per key version (`rescores` primary key) and writes the chunk jobs in the same transaction.
+
+### `scoring.rescore-requested.v1`
+- **Payload:** `{ exam, shift, keyVersion, sheetIds[≤1000] }`
+- **Consumer:** scoring worker (`scoring.rescore`, prefetch 4). Idempotent per (sheet version, key version). The last chunk triggers normalisation.
+
+### `normalisation.computed.v1`
+- **Producer:** scoring, with each new normalisation version.
+- **Payload:** `{ exam, normalisationVersion, keyVersions, candidates }`
+- **Consumers:** results (R1).
 
 ## Unrouted events
 - The `ph.events` exchange has the alternate exchange `ph.unrouted` (fanout) → queue `ph.unrouted`, max length 100,000, oldest dropped first.

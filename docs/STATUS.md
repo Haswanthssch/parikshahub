@@ -84,6 +84,11 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - property test for invariant 4 (60 random sequences) plus a mutation check
   - ~210 sheets/s per hub
 
+- C5 scoring (2026-12-05):
+  - `scoring` service and worker: versioned keys per (exam, shift), review queue, corrupt-sheet alerts, chunked idempotent re-score, versioned normalisation, candidate trace with reasons
+  - scan carries `exam`
+  - 3-lakh run (SIGKILL mid-way): scored and normalised in 94 s; a revised key for one shift (1 lakh) re-scored and re-normalised in 53 s; 0 duplicates, DLQs empty
+
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.
 - Local S3 gateway is anonymous; deployment must configure identities.

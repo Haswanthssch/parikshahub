@@ -108,6 +108,19 @@ services:
     mem_limit: 512m
     healthcheck: *http-health
 
+  scoring-api:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/scoring/src/main.ts"]
+    environment: { <<: *node-env, PORT: "4005" }
+    ports: ["4005:4005"]
+    healthcheck: *http-health
+
+  scoring-worker:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/scoring/src/worker.ts"]
+    environment: { <<: *node-env, PORT: "4025" }
+    healthcheck: *http-health
+
   scan-api:
     <<: *node
     command: ["node", "--import", "tsx", "services/scan/src/main.ts"]
@@ -163,6 +176,7 @@ services:
       RABBIT_MGMT_URL: http://rabbitmq:15672
       ADMITCARD_URL: http://admitcard-api:4003
       SIM_HUB_URL: http://simulators:4101
+      SCORING_URL: http://scoring-api:4005
     depends_on:
       <<: *node-deps
       registration-api: { condition: service_healthy }

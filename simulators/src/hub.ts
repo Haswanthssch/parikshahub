@@ -33,7 +33,7 @@ export function generateSheets(o: { hubId: string; batchId: string; shift: numbe
 }
 
 const Upload = z.object({
-  hubId: z.string().min(1), batchId: z.string().min(1), shift: z.number().int().min(1).max(3),
+  exam: z.string().optional(), hubId: z.string().min(1), batchId: z.string().min(1), shift: z.number().int().min(1).max(3),
   sheets: z.number().int().min(1).max(5_000), seed: z.number().int(),
   candidateIds: z.array(z.uuid()).optional(), breakAfter: z.number().int().min(0).optional(), force: z.boolean().optional(),
   unreadableEvery: z.number().int().min(1).optional(), corruptEvery: z.number().int().min(1).optional(),
@@ -48,7 +48,7 @@ export function createHubSim(o: { scanUrl: string }) {
     const list = generateSheets(p);
     const base = `${o.scanUrl}/hub/batches/${encodeURIComponent(p.batchId)}`;
     const decl = await fetch(base, { method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ hubId: p.hubId, shift: p.shift, sheets: list.map(({ sheetId, sha256 }) => ({ sheetId, sha256 })) }) });
+      body: JSON.stringify({ exam: p.exam, hubId: p.hubId, shift: p.shift, sheets: list.map(({ sheetId, sha256 }) => ({ sheetId, sha256 })) }) });
     if (!decl.ok) return void res.status(502).json({ error: `declare failed: ${decl.status} ${await decl.text()}` });
     const missing = new Set(((await decl.json()) as { missing: string[] }).missing);
     const todo = p.force ? list : list.filter((s) => missing.has(s.sheetId));
