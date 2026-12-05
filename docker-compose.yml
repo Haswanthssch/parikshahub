@@ -26,7 +26,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-    ports: ["5432:5432"]
+    ports: ["5433:5432"]  # host 5432 often taken by a local Postgres
     mem_limit: 1g
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ph -d ph"]
