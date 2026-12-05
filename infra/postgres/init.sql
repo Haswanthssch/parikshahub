@@ -1,0 +1,6 @@
+CREATE DATABASE registration;
+CREATE DATABASE payment;
+CREATE DATABASE scoring;
+CREATE DATABASE results;
+CREATE DATABASE notification;
+CREATE DATABASE shared_test;
