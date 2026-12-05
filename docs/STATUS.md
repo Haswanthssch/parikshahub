@@ -56,6 +56,18 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - attempts counted in the database, with `failed` after 3
   - Clean container suite 82/82.
 
+- H0 hardening (2026-12-05), after a whole-project review:
+  - one application per mobile (unique, 409 with the existing id)
+  - broker reconnect instead of exit; pg pool error handler and timeouts
+  - alternate exchange → `ph.unrouted`; early `fee.settled` retried; DLQ redrive tool
+  - trace id kept through payment; reconciler `SKIP LOCKED` lease
+  - batched relay confirms and bulk outbox inserts; loopback-only infra ports; no default gateway secret
+  - Clean container suite 93/93, twice.
+- Manual (2026-12-05):
+  - RabbitMQ stopped → POST /applications 201 ×3, no restarts; fee accounts 18 s after restart
+  - Postgres restarted → no restarts, next request 201
+  - pipeline ~500 applicants/s end to end
+
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.
 - Local S3 gateway is anonymous; deployment must configure identities.
@@ -63,6 +75,12 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 - Gateway simulator state is in memory: restarting the simulators container loses the charge ledger (test oracle only).
 - Reconciler uses demo timings in compose (STALE_AFTER_MS=2000); production value 30000.
 - Admin endpoints (`/admin/*`) are unauthenticated until the auth chunk.
-- End-to-end event pipeline ~400 msgs/s locally (relay publishes one confirm at a time); batching confirms is a known optimisation.
+- End-to-end pipeline ~500 applicants/s locally. The limit is one DB transaction per consumed message; batching consumers is the next lever if needed.
 - Allocation worker memory at full 9 lakh not yet measured end to end (pure function measured at 900k: 1.2 s). Heap is now logged per run (`heapMb`). Planned to measure after relay batching makes a 9 lakh seed practical.
 - No test forces the 'centres changed mid-run' recompute path (only the PUT guard is tested).
+- Fee waiver is self-declared (`feeWaiver: true` settles without payment). The brief does not say how a waiver is verified. Accepted gap: a real system would hold it as pending until a document is checked.
+- APIs bind fixed host ports, so scale them behind a load balancer (Caddy on the VM). Workers scale with `--scale`.
+- A new allocation run re-seats everyone (latest completed run wins). Admit cards (C3) will freeze a run as the issued one.
+- `run-attempts.test.ts` commits a real run in the live registration DB (it becomes the latest run). Harmless for the suite; the scenario runner will use its own data.
+- No periodic cross-service check that every paid fee is `fee_settled` in registration. DLQ plus redrive cover lost messages today.
+- The refund sweeper re-publishes with a fresh trace id (applySignal keeps the original).
