@@ -31,7 +31,7 @@ const parse = <T>(s: z.ZodType<T>, v: unknown, what: string) => {
 };
 const Sheet = z.object({ sheetId: z.string(), sheetVersion: z.number().int().min(1), exam: z.string(), shift: z.number().int(), objectKey: z.string() });
 const KeyPublished = z.object({ exam: z.string(), shift: z.number().int(), keyVersion: z.number().int() });
-const Rescore = KeyPublished.extend({ sheetIds: z.array(z.string()).min(1) });
+const Rescore = KeyPublished.extend({ chunk: z.number().int().min(0), sheetIds: z.array(z.string()).min(1) });
 
 await svc.broker.consume("scoring.sheet-received", async (e) => onSheetReceived(deps, parse(Sheet, e.payload, "sheet.received")));
 await svc.broker.consume("scoring.key-published", async (e) => {
@@ -40,7 +40,7 @@ await svc.broker.consume("scoring.key-published", async (e) => {
 }, { prefetch: 1, handlerTimeoutMs: 10 * 60_000 });
 await svc.broker.consume("scoring.rescore", async (e) => {
   const p = parse(Rescore, e.payload, "rescore");
-  const made = await rescoreChunk(deps, p.exam, p.shift, p.keyVersion, p.sheetIds);
+  const made = await rescoreChunk(deps, p.exam, p.shift, p.keyVersion, p.sheetIds, p.chunk);
   svc.log.info({ exam: p.exam, shift: p.shift, keyVersion: p.keyVersion, sheets: p.sheetIds.length, made }, "re-score chunk done");
 }, { prefetch: 4, handlerTimeoutMs: 10 * 60_000 });
 

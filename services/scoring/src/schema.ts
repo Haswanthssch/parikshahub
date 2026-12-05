@@ -49,8 +49,17 @@ export const rescores = pgTable("rescores", {
   shift: integer("shift").notNull(),
   keyVersion: integer("key_version").notNull(),
   total: integer("total").notNull(),
+  chunks: integer("chunks").notNull().default(0),
   startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
 }, (t) => [primaryKey({ columns: [t.exam, t.shift, t.keyVersion] })]);
+
+/** Chunks of a re-score that have finished (redelivery-safe progress: the last one triggers normalisation). */
+export const rescoreChunks = pgTable("rescore_chunks", {
+  exam: text("exam").notNull(),
+  shift: integer("shift").notNull(),
+  keyVersion: integer("key_version").notNull(),
+  chunk: integer("chunk").notNull(),
+}, (t) => [primaryKey({ columns: [t.exam, t.shift, t.keyVersion, t.chunk] })]);
 
 /** Normalisation is versioned data: which key versions it used, the statistics, and a hash of its inputs. */
 export const normalisations = pgTable("normalisations", {

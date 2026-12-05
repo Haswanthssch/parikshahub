@@ -35,11 +35,16 @@ describe("a key published while sheets are still arriving", () => {
     await onKeyPublished(d, exam, 1, v2.version); // skipped: a newer key exists
     await arrivals;
     const { rows } = await pool.query(`select envelope from outbox where routing_key = 'scoring.rescore-requested.v1' and envelope->'payload'->>'exam' = $1`, [exam]);
-    for (const r of rows) { const p = r.envelope.payload; await rescoreChunk(d, p.exam, p.shift, p.keyVersion, p.sheetIds); await rescoreChunk(d, p.exam, p.shift, p.keyVersion, p.sheetIds); }
+    for (const r of rows) { const p = r.envelope.payload; await rescoreChunk(d, p.exam, p.shift, p.keyVersion, p.sheetIds, p.chunk); await rescoreChunk(d, p.exam, p.shift, p.keyVersion, p.sheetIds, p.chunk); }
     expect(await pendingScores(db, exam)).toBe(0);
     const scored = await pool.query(`select key_version, count(*)::int n from scores where exam = $1 group by 1`, [exam]);
     expect(scored.rows.find((r) => r.key_version === 3)?.n).toBe(600); // every sheet against the newest key, exactly once
-    const [a, b] = await Promise.all([normaliseExam(d, exam), normaliseExam(d, exam)]);
-    expect(a.version).toBe(b.version);
+    // Two at once: one normalises, the other is told "in progress" (409) or returns the same version.
+    const both = await Promise.allSettled([normaliseExam(d, exam), normaliseExam(d, exam)]);
+    const ok = both.flatMap((r) => (r.status === "fulfilled" ? [r.value.version] : []));
+    expect(ok.length).toBeGreaterThan(0);
+    expect(new Set(ok).size).toBe(1);
+    for (const r of both) if (r.status === "rejected") expect((r.reason as Error).message).toBe("normalisation in progress");
+    expect((await normaliseExam(d, exam)).version).toBe(ok[0]); // unchanged inputs: same version
   }, 60_000);
 });
