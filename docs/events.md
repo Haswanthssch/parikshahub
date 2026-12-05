@@ -120,3 +120,10 @@ Delivery rules:
 - Body: `{ attemptId, gatewayTxnId, status: success|failed|pending, amountPaise }`
 - Header `x-gateway-signature` = hex HMAC-SHA256(`GATEWAY_SECRET`, raw body), compared in constant time.
 - Responses: 401 bad signature · 404 unknown attempt · 422 amount mismatch · 200 applied or duplicate.
+
+## Results (R1)
+| Event | Producer | Consumers (queue) | Payload | Notes |
+|---|---|---|---|---|
+| `results.build-requested.v1` | results | results-worker (`results.build`, prefetch 1) | `{exam, revision, mode: "build" \| "rebuild"}` | Build: merit list from the normalisation version, one transaction, then Redis. Rebuild: recompute and compare with the published hash. Retries, then DLQ. |
+| `result.published.v1` | results | notification (`notification.result-published`) | `{exam, revision, publishAt, reason}` | Emitted when the revision is ready, before its minute. Consumers must not act before `publishAt` (settable clock). |
+

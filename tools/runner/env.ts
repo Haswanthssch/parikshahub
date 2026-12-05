@@ -7,6 +7,7 @@ export const URL = {
   admit: process.env.ADMITCARD_URL ?? "http://localhost:4003",
   scan: process.env.SCAN_URL ?? "http://localhost:4004",
   scoring: process.env.SCORING_URL ?? "http://localhost:4005",
+  results: process.env.RESULTS_URL ?? "http://localhost:4006",
   gw: process.env.SIM_GATEWAY_URL ?? "http://localhost:4100",
   hub: process.env.SIM_HUB_URL ?? "http://localhost:4101",
 };

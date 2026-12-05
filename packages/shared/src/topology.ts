@@ -17,4 +17,5 @@ export const TOPOLOGY: QueueSpec[] = [
   { queue: "scoring.sheet-received", bindings: ["sheet.received.v1"] },
   { queue: "scoring.key-published", bindings: ["answer-key.published.v1"] },
   { queue: "scoring.rescore", bindings: ["scoring.rescore-requested.v1"] },
+  { queue: "results.build", bindings: ["results.build-requested.v1"] },
 ];

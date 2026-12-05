@@ -1,0 +1,1 @@
+ALTER TABLE "answer_keys" ADD COLUMN "finalised_at" timestamp with time zone;

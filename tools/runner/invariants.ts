@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
-import { http, pg, URL } from "./env.js";
+import { meritHash } from "../../services/results/src/merit.js";
+import { http, pg, redis, URL } from "./env.js";
 
 /**
  * Invariant checker: recounts every invariant from each service's own data (read-only) and the
@@ -144,14 +145,68 @@ async function i8(): Promise<Check> {
     detail: `${rel.missing}/${rel.total} ready requests of the latest release without a valid card; ${shownValid}/${old.length} replaced or revoked cards (random sample) verified as valid; positive control ${control ? "ok" : "FAILED (QR secret mismatch?)"}; >1 valid card per candidate is impossible (DB index)` };
 }
 
+type Revision = { exam: string; revision: number; normalisation_version: number; publish_at: Date; requested_at: Date; reason: string; status: string; candidates: number | null; merit_hash: string | null };
+const revisionsOf = () => rows<Revision>("results", `select * from revisions order by exam, revision`);
+
+/** Invariant 6: every revision came from final keys and the then-latest normalisation, with every scored sheet in it; nobody sees one early. */
+async function i6(): Promise<Check> {
+  const revs = await revisionsOf();
+  const bad: string[] = [];
+  for (const r of revs) {
+    const [n] = await rows<{ key_versions: Record<string, number>; created_at: Date }>("scoring", `select key_versions, created_at from normalisations where exam = $1 and version = $2`, [r.exam, r.normalisation_version]);
+    if (!n) { bad.push(`${r.exam} r${r.revision}: normalisation v${r.normalisation_version} missing`); continue; }
+    for (const [shift, v] of Object.entries(n.key_versions)) {
+      const [k] = await rows<{ finalised_at: Date | null }>("scoring", `select finalised_at from answer_keys where exam = $1 and shift = $2 and version = $3`, [r.exam, Number(shift), v]);
+      if (!k?.finalised_at || k.finalised_at > r.requested_at) bad.push(`${r.exam} r${r.revision}: shift ${shift} key v${v} was not final when publication was requested`);
+    }
+    const [newer] = await rows("scoring", `select version from normalisations where exam = $1 and version > $2 and created_at < $3 limit 1`, [r.exam, r.normalisation_version, r.requested_at]);
+    if (newer) bad.push(`${r.exam} r${r.revision}: a newer normalisation existed when publication was requested`);
+    if (r.status === "ready") {
+      const [m] = await rows<{ n: number }>("scoring", `select count(*)::int n from normalised_marks where exam = $1 and version = $2`, [r.exam, r.normalisation_version]);
+      if (m!.n !== r.candidates) bad.push(`${r.exam} r${r.revision}: ${r.candidates} in the merit list vs ${m!.n} normalised marks`);
+    }
+  }
+  // Nobody early: candidates of a revision whose minute has not come must not see it through the public lookup.
+  const now = Date.now() + Number((await redis.get("clock:offsetMs")) ?? 0);
+  let probed = 0;
+  for (const r of revs.filter((x) => x.status === "ready" && +x.publish_at > now)) {
+    for (const { candidate_id } of await rows<{ candidate_id: string }>("results", `select candidate_id from entries where exam = $1 and revision = $2 order by random() limit 10`, [r.exam, r.revision])) {
+      probed++;
+      const seen = (await http("GET", `${URL.results}/results/${r.exam}/candidates/${encodeURIComponent(candidate_id)}`)).json;
+      if (seen?.status === "published" && seen.revision >= r.revision) bad.push(`${r.exam} r${r.revision}: ${candidate_id} saw it before ${r.publish_at.toISOString()}`);
+    }
+  }
+  return { invariant: "6 publish only when all scored; nobody early", status: bad.length ? "FAIL" : "PASS",
+    detail: `${revs.length} revisions checked against scoring's keys and normalisations; ${probed} early lookups probed; ${bad.length} problems${bad.length ? `: ${bad.slice(0, 3).join("; ")}` : ""}` };
+}
+
+/** Invariant 7: revisions are numbered 1..n with a reason, go live in order, and each merit list still matches its published hash. */
+async function i7(): Promise<Check> {
+  const revs = await revisionsOf();
+  const bad: string[] = [];
+  revs.forEach((r, i) => {
+    const prev = revs[i - 1]?.exam === r.exam ? revs[i - 1] : undefined;
+    if (r.revision !== (prev ? prev.revision + 1 : 1)) bad.push(`${r.exam}: revision ${r.revision} out of sequence`);
+    if (prev && r.publish_at <= prev.publish_at) bad.push(`${r.exam} r${r.revision} goes live before r${prev.revision}`);
+    if (r.reason.trim().length < 3) bad.push(`${r.exam} r${r.revision} has no reason`);
+  });
+  for (const r of revs.filter((x) => x.status === "ready")) {
+    const list = await rows<{ rank: number; candidate_id: string; normalised: number; wrong: number; dob: string | null }>("results",
+      `select rank, candidate_id, normalised, wrong, to_char(dob, 'YYYY-MM-DD') dob from entries where exam = $1 and revision = $2 order by rank`, [r.exam, r.revision]);
+    const h = meritHash(list.map((e) => ({ rank: e.rank, candidateId: e.candidate_id, normalised: Number(e.normalised), wrong: e.wrong, dob: e.dob, sheetId: "", shift: 0, raw: 0 })));
+    if (h !== r.merit_hash) bad.push(`${r.exam} r${r.revision}: merit list ${list.length ? "changed" : "missing"} since publication`);
+  }
+  return { invariant: "7 corrections are numbered revisions", status: bad.length ? "FAIL" : "PASS",
+    detail: `${revs.length} revisions; ${bad.length} problems${bad.length ? `: ${bad.slice(0, 3).join("; ")}` : ""} (departments: N/A, not built)` };
+}
+
 const notYet = (invariant: string, block: string): Check => ({ invariant, status: "N/A", detail: `not built yet (${block})` });
 
 export async function checkInvariants(): Promise<Check[]> {
   const run = async (f: () => Promise<Check>, name: string) => f().catch((err: Error) => ({ invariant: name, status: "FAIL" as const, detail: `checker error: ${err.message}` }));
   return [
     await run(i1, "1"), await run(i2, "2"), await run(i3, "3"), await run(i4, "4"), await run(i5, "5"),
-    notYet("6 publish only when all scored; nobody early", "results, R1"),
-    notYet("7 corrections are numbered revisions", "results, R1"),
+    await run(i6, "6"), await run(i7, "7"),
     await run(i8, "8"),
     notYet("9 notified once per channel", "notifications, N1"),
     notYet("10 nobody sees another's data", "auth, A1"),

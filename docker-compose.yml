@@ -18,6 +18,8 @@ x-node-defaults: &node
     QR_SECRET: dev-qr-secret # local demo only; deployment sets a real secret
     REGISTRATION_URL: http://registration-api:4001
     SCAN_URL: http://scan-api:4004
+    SCORING_URL: http://scoring-api:4005
+    RESULTS_URL: http://results-api:4006
   depends_on: &node-deps
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
@@ -121,6 +123,20 @@ services:
     environment: { <<: *node-env, PORT: "4025" }
     healthcheck: *http-health
 
+  results-api:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/results/src/main.ts"]
+    environment: { <<: *node-env, PORT: "4006" }
+    ports: ["4006:4006"]
+    healthcheck: *http-health
+
+  results-worker:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/results/src/worker.ts"]
+    environment: { <<: *node-env, PORT: "4026" }
+    mem_limit: 512m
+    healthcheck: *http-health
+
   scan-api:
     <<: *node
     command: ["node", "--import", "tsx", "services/scan/src/main.ts"]
@@ -177,6 +193,7 @@ services:
       ADMITCARD_URL: http://admitcard-api:4003
       SIM_HUB_URL: http://simulators:4101
       SCORING_URL: http://scoring-api:4005
+      RESULTS_URL: http://results-api:4006
     depends_on:
       <<: *node-deps
       registration-api: { condition: service_healthy }
@@ -198,6 +215,7 @@ services:
       PAYMENT_URL: http://payment-api:4002
       ADMITCARD_URL: http://admitcard-api:4003
       SCORING_URL: http://scoring-api:4005
+      RESULTS_URL: http://results-api:4006
       SIM_GATEWAY_URL: http://simulators:4100
       SIM_HUB_URL: http://simulators:4101
     depends_on: *node-deps

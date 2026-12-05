@@ -3,6 +3,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { bootScoring } from "./deps.js";
 import { alerts, normalisations, rescores, sheets } from "./schema.js";
+import { finaliseKey, marksPage, publishable } from "./publication.js";
 import { candidateTrace, normaliseExam, pendingScores, publishKey, submitReview } from "./scoring.js";
 
 /** Scoring API: answer keys (experts), manual review queue, normalisation, and per-candidate traceability. */
@@ -16,6 +17,20 @@ const Question = z.object({ accept: z.array(Option).max(4), dropped: z.boolean()
 svc.app.post("/admin/keys", async (req, res) => {
   const b = z.object({ exam: Exam, shift: z.number().int().min(1).max(3), answers: z.array(Question).min(1).max(300), reason: z.string().trim().min(3).max(500) }).parse(req.body);
   res.status(201).json(await publishKey(deps, b.exam, b.shift, b.answers, b.reason));
+});
+
+svc.app.post("/admin/keys/:exam/:shift/:version/final", async (req, res) => {
+  const p = z.object({ exam: Exam, shift: z.coerce.number().int().min(1).max(3), version: z.coerce.number().int().min(1) }).parse(req.params);
+  res.json(await finaliseKey(deps, p.exam, p.shift, p.version));
+});
+
+// Service to service (results): the invariant 6 gate, and the marks of one normalisation version, paged.
+svc.app.get("/internal/scoring/exams/:exam/normalisations/:version/publishable", async (req, res) => {
+  res.json(await publishable(deps, Exam.parse(req.params.exam), z.coerce.number().int().min(1).parse(req.params.version)));
+});
+svc.app.get("/internal/scoring/exams/:exam/normalisations/:version/marks", async (req, res) => {
+  const q = z.object({ after: z.string().max(100).optional(), limit: z.coerce.number().int().min(1).max(20_000).default(5_000) }).parse(req.query);
+  res.json(await marksPage(deps, Exam.parse(req.params.exam), z.coerce.number().int().min(1).parse(req.params.version), q.after, q.limit));
 });
 
 svc.app.get("/admin/scoring/reviews", async (req, res) => {

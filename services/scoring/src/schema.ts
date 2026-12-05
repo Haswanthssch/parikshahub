@@ -11,6 +11,8 @@ export const answerKeys = pgTable("answer_keys", {
   answers: jsonb("answers").$type<Key>().notNull(),
   reason: text("reason").notNull(),
   publishedAt: timestamp("published_at", { withTimezone: true }).notNull(),
+  /** Experts mark a key version final once objections are settled; results publish only from final keys. */
+  finalisedAt: timestamp("finalised_at", { withTimezone: true }),
 }, (t) => [primaryKey({ columns: [t.exam, t.shift, t.version] })]);
 
 /** One row per sheet (latest version from scan). marks = what scoring uses: machine-read, or a reviewer's. */

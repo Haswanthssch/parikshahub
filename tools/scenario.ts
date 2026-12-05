@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { closeAll, eventually, Fatal, http, redis, rng, URL } from "./runner/env.js";
-import { killAndRestart } from "./runner/docker.js";
+import { killAndRestart, startService, stopService } from "./runner/docker.js";
 import { checkInvariants, printChecks } from "./runner/invariants.js";
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { seed: { type: "string", default: "1" }, size: { type: "string" } } });
@@ -188,6 +188,62 @@ async function s10(c: Ctx, crash = false) {
   }
 }
 
+/**
+ * Scenario 12 (+ 18): results go live at the announced minute for everyone at once, and lookups keep working at
+ * a burst with scoring stopped. Then the merit list is deleted and rebuilt from history, matching exactly.
+ */
+async function s12(c: Ctx) {
+  const n = Number(values.size ?? 1000);
+  const S = (p: string) => `${URL.scoring}${p}`, R = (p: string) => `${URL.results}${p}`;
+  for (const shift of [1, 2, 3]) {
+    await http("POST", S("/admin/keys"), { exam: c.ns, shift, answers: keyFor(shift), reason: "provisional key" });
+    const r = (await http("POST", `${URL.hub}/hub/upload`, { exam: c.ns, hubId: `hub-${shift}`, batchId: `${c.ns}-s${shift}`, shift, sheets: n, seed: c.seed + shift })).json;
+    must(!r.errors?.length, `shift ${shift}: ${r.uploaded} sheets uploaded`);
+  }
+  await eventually(async () => (await http("GET", S(`/admin/scoring/exams/${c.ns}`))).json.scored === 3 * n, 600_000, "every sheet scored");
+  const v = (await http("POST", S("/admin/normalisations"), { exam: c.ns })).json.version;
+  const now = new Date((await http("GET", R(`/admin/results/${c.ns}`))).json.now);
+  const publishAt = new Date(now.getTime() + 3_600_000 + Math.floor(c.r() * 3_600_000));
+  const refused = await http("POST", R("/admin/results/publications"), { exam: c.ns, normalisationVersion: v, publishAt: publishAt.toISOString(), reason: "result announcement" });
+  must(refused.status === 409, `publication refused while keys are provisional (${refused.json.error.slice(0, 60)}…)`);
+  for (const shift of [1, 2, 3]) await http("POST", S(`/admin/keys/${c.ns}/${shift}/1/final`));
+  const p = await http("POST", R("/admin/results/publications"), { exam: c.ns, normalisationVersion: v, publishAt: publishAt.toISOString(), reason: "result announcement" });
+  must(p.status === 202, `revision ${p.json.revision} requested to go live at ${publishAt.toISOString()} (settable clock)`);
+  const rev = await eventually(async () => ((await http("GET", R(`/admin/results/${c.ns}`))).json.revisions as any[]).find((x) => x.revision === p.json.revision && x.status === "ready"), 600_000, "merit list built");
+  const ids = (await http("GET", R(`/internal/results/${c.ns}/revisions/${rev.revision}/candidates?limit=500`))).json.candidateIds as string[];
+  const before = await Promise.all(ids.slice(0, 100).map((id) => http("GET", R(`/results/${c.ns}/candidates/${id}`))));
+  must(before.every((x) => x.json.status === "not-published"), "one minute early: 100 lookups, nobody sees a result");
+
+  const burst = Number(values.size ? n * 5 : 5000);
+  try {
+    log("fault: stopping scoring-api and scoring-worker for the whole result window");
+    await stopService("scoring-api"); await stopService("scoring-worker");
+    await redis.set("clock:offsetMs", String(publishAt.getTime() - Date.now()));
+    await sleep(1500); // services poll the clock offset every second
+    const t0 = Date.now(), lat: number[] = [];
+    let ok = 0;
+    for (let i = 0; i < burst; i += 200) {
+      await Promise.all(Array.from({ length: Math.min(200, burst - i) }, async (_, j) => {
+        const s = Date.now();
+        const r = await http("GET", R(`/results/${c.ns}/candidates/${ids[(i + j) % ids.length]}`));
+        lat.push(Date.now() - s);
+        if (r.status === 200 && r.json.revision === rev.revision) ok++;
+      }));
+    }
+    lat.sort((a, b) => a - b);
+    must(ok === burst, `at the minute, with scoring stopped: ${ok}/${burst} lookups served in ${((Date.now() - t0) / 1000).toFixed(1)} s (p50 ${lat[Math.floor(burst / 2)]} ms, p95 ${lat[Math.floor(burst * 0.95)]} ms)`);
+  } finally {
+    await startService("scoring-api"); await startService("scoring-worker");
+    await redis.del("clock:offsetMs");
+  }
+  // Scenario 18: the merit list is deleted and rebuilt from history (scoring's immutable normalisation + DOBs).
+  const del = (await http("DELETE", R(`/admin/results/${c.ns}/revisions/${rev.revision}/merit`))).json.deleted;
+  await eventually(async () => (await http("GET", `${URL.scoring}/health`)).status === 200, 60_000, "scoring back");
+  await http("POST", R(`/admin/results/${c.ns}/revisions/${rev.revision}/rebuild`));
+  const re = await eventually(async () => ((await http("GET", R(`/admin/results/${c.ns}`))).json.revisions as any[]).find((x) => x.revision === rev.revision && x.rebuiltHash), 600_000, "merit list rebuilt");
+  must(re.rebuiltHash === rev.meritHash, `scenario 18: ${del} merit rows deleted, rebuilt from history; hash ${re.rebuiltHash.slice(0, 12)} matches the published one`);
+}
+
 const SCENARIOS: Record<string, { title: string; run: (c: Ctx) => Promise<unknown> }> = {
   "1": { title: "fee: gateway timeout, duplicate and late callbacks", run: s1 },
   "2": { title: "allocation (scaled down, --size), worker killed, rerun identical", run: s2 },
@@ -195,6 +251,8 @@ const SCENARIOS: Record<string, { title: string; run: (c: Ctx) => Promise<unknow
   "7": { title: "hub upload breaks and resumes; same batch uploaded twice", run: s7 },
   "10": { title: "revised key: 3 changed, 1 dropped; re-score, re-normalise, explain (includes 8 and 16)", run: (c) => s10(c) },
   "11": { title: "scoring worker killed mid re-score", run: (c) => s10(c, true) },
+  "12": { title: "results live at the minute; lookups keep working with scoring stopped (then 18)", run: s12 },
+  "18": { title: "merit list deleted and rebuilt from history, matching exactly (runs scenario 12)", run: s12 },
   "16": { title: "corrupt sheet images reported, nothing blocked (runs scenario 10)", run: (c) => s10(c) },
 };
 
@@ -202,11 +260,11 @@ async function main() {
   if (which === "help" || (!SCENARIOS[which] && which !== "check" && which !== "all")) {
     console.log("usage: runner <scenario|all|check> [--seed N] [--size N]\n");
     for (const [k, v] of Object.entries(SCENARIOS)) console.log(`  ${k.padEnd(3)} ${v.title}`);
-    console.log("  all run 1, 2, 4, 7, 10, 11 in order\n  check  only check the invariants");
+    console.log("  all run 1, 2, 4, 7, 10, 11, 12 in order\n  check  only check the invariants");
     return which === "help";
   }
   await redis.connect();
-  const list = which === "all" ? ["1", "2", "4", "7", "10", "11"] : which === "check" ? [] : [which];
+  const list = which === "all" ? ["1", "2", "4", "7", "10", "11", "12"] : which === "check" ? [] : [which];
   let ok = true;
   for (const s of list) {
     const run = await redis.incr(`runner:${s}:${seed}`);

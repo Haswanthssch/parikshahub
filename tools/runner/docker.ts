@@ -25,6 +25,14 @@ async function containers(service: string): Promise<{ Id: string; Names: string[
   return api("GET", `/containers/json?all=1&filters=${filters}`);
 }
 
+/** Stop (or start) every container of a service: an outage that lasts until we say so (scenario 12). */
+export async function stopService(service: string) {
+  for (const c of await containers(service)) await api("POST", `/containers/${c.Id}/stop?t=2`);
+}
+export async function startService(service: string) {
+  for (const c of await containers(service)) await api("POST", `/containers/${c.Id}/start`);
+}
+
 /** SIGKILL every container of a service (no graceful shutdown), then start them again. */
 export async function killAndRestart(service: string, downMs = 2000) {
   const list = await containers(service);
