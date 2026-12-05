@@ -87,7 +87,7 @@ services:
   payment-api:
     <<: *node
     command: ["node", "--import", "tsx", "services/payment/src/main.ts"]
-    environment: { <<: *node-env, PORT: "4002" }
+    environment: { <<: *node-env, PORT: "4002", PAYMENT_CALLBACK_URL: "http://payment-api:4002/gateway/callback" }
     ports: ["4002:4002"]
     healthcheck: *http-health
 

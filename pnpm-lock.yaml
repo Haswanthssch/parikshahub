@@ -8,6 +8,9 @@ importers:
 
   .:
     devDependencies:
+      '@ph/shared':
+        specifier: workspace:^
+        version: link:packages/shared
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11

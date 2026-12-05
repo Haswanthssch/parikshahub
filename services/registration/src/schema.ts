@@ -12,4 +12,6 @@ export const applications = pgTable("applications", {
   needsGroundFloor: boolean("needs_ground_floor").notNull(),
   needsScribe: boolean("needs_scribe").notNull(),
   feeWaiver: boolean("fee_waiver").notNull(),
+  /** Set when payment announces fee.settled (paid or waived). Only settled applicants get a seat. */
+  feeSettled: boolean("fee_settled").notNull().default(false),
 });
