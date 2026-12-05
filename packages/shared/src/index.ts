@@ -11,3 +11,4 @@ export * from "./http.js";
 export * from "./service.js";
 export * from "./timeout.js";
 export * from "./topology.js";
+export * from "./hmac.js";

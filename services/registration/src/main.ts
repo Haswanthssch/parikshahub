@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { appendOutbox, bootService, HttpError, makeEvent } from "@ph/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { startConsumers } from "./consumers.js";
 import { applications } from "./schema.js";
 
 const svc = await bootService({
@@ -10,7 +11,9 @@ const svc = await bootService({
   migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)),
   port: Number(process.env.PORT ?? 4001),
 });
-const { app, db, clock } = svc;
+const { app, db, clock, broker } = svc;
+
+await startConsumers(broker, db);
 
 const NewApplication = z.object({
   fullName: z.string().trim().min(1).max(200),
@@ -62,6 +65,14 @@ app.post("/applications", async (req, res) => {
 
   const { idempotencyKey: _k, ...publicRow } = result.row;
   res.status(result.status).json(publicRow);
+});
+
+app.get("/applications/:id", async (req, res) => {
+  const id = z.uuid().parse(req.params.id);
+  const [row] = await db.select().from(applications).where(eq(applications.id, id));
+  if (!row) return void res.status(404).json({ error: "not found" });
+  const { idempotencyKey: _k, ...publicRow } = row;
+  res.json(publicRow);
 });
 
 svc.listen();

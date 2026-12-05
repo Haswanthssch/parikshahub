@@ -12,3 +12,4 @@ export function createLogger(service: string): Logger {
     },
   });
 }
+export type { Logger } from "pino";

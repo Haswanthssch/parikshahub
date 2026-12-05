@@ -35,4 +35,29 @@ Delivery rules:
 - **Producer:** registration (on `POST /applications`, same transaction as the application row)
 - **Payload:** `{ applicationId: uuid, feeWaiver: boolean }`
 - **Consumers:**
-  - `payment.application-submitted` (payment): creates the applicant's fee account. 50000 paise `awaiting_payment`, or 0 paise `waived`. Invalid payload → poison → DLQ.
+  - `payment.application-submitted` (payment): creates the applicant's fee account. 50000 paise `awaiting_payment`, or 0 paise `waived`; a waived account immediately emits `fee.settled.v1`. Invalid payload → poison → DLQ.
+
+### `fee.settled.v1`
+- **Producer:** payment. Emitted when an attempt becomes the applicant's successful payment, or when a waived account is created.
+- **Payload:** `{ applicantId: uuid, method: "payment" | "waiver", attemptId: uuid | null, amountPaise: int }`
+- **Consumers:** `registration.fee-settled` (registration) sets `applications.fee_settled = true`. Naturally idempotent.
+
+### `payment.refund-requested.v1`
+- **Producer:** payment, when a second successful charge is detected for an applicant who already paid.
+- **Payload:** `{ refundId: uuid, attemptId: uuid, applicantId: uuid, amountPaise: int, reason: "duplicate_charge" }`
+- **Consumers:** `payment.refund-worker` (payment refund worker).
+  - It calls the gateway `POST /refunds` with `refundId` as the idempotency key; a gateway error or timeout → broker retry tiers.
+  - It moves the refund `requested → refunded` once.
+
+- **Re-publication:** the reconciler's sweeper re-publishes a refund still `requested` after `REFUND_RESEND_AFTER_MS` (same refundId, new eventId).
+
+### `payment.refunded.v1`
+- **Producer:** payment refund worker.
+- **Payload:** `{ refundId: uuid, attemptId: uuid, amountPaise: int }`
+- **Consumers:** none yet (notifications later).
+
+## Webhooks received
+### Gateway callback `POST /gateway/callback` (payment)
+- Body: `{ attemptId, gatewayTxnId, status: success|failed|pending, amountPaise }`
+- Header `x-gateway-signature` = hex HMAC-SHA256(`GATEWAY_SECRET`, raw body), compared in constant time.
+- Responses: 401 bad signature · 404 unknown attempt · 422 amount mismatch · 200 applied or duplicate.

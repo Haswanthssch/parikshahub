@@ -13,8 +13,9 @@ export class HttpError extends Error {
 export function createHttpApp(log: Logger, health: () => Promise<void>): express.Express {
   const app = express();
   app.disable("x-powered-by");
-  app.use(express.json({ limit: "1mb" }));
   app.use(traceMiddleware);
+  // Keep the exact bytes too: webhook signatures (HMAC) are computed over the raw body.
+  app.use(express.json({ limit: "1mb", verify: (req, _res, buf) => { (req as { rawBody?: Buffer }).rawBody = buf; } }));
   app.get("/health", async (_req, res) => {
     try {
       await health();
