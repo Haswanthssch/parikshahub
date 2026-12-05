@@ -1,5 +1,6 @@
 CREATE DATABASE registration;
 CREATE DATABASE payment;
+CREATE DATABASE admitcard;
 CREATE DATABASE scoring;
 CREATE DATABASE results;
 CREATE DATABASE notification;

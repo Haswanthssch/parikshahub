@@ -205,6 +205,7 @@ export async function connectBroker(
           contentType: "application/json",
           messageId: e.eventId,
           type: routingKey(e),
+          ...(e.priority !== undefined ? { priority: e.priority } : {}),
           headers: { [TRACE_HEADER]: e.traceId },
         }, cb),
       );

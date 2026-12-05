@@ -43,6 +43,13 @@
       "when": 1796460770841,
       "tag": "0005_curvy_lady_bullseye",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796465710630,
+      "tag": "0006_tense_zeigeist",
+      "breakpoints": true
     }
   ]
 }

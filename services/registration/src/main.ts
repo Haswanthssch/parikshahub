@@ -1,8 +1,10 @@
 import { fileURLToPath } from "node:url";
-import { appendOutbox, bootService, HttpError, makeEvent } from "@ph/shared";
-import { eq } from "drizzle-orm";
+import { appendOutbox, bootService, createObjectStore, express, HttpError, makeEvent } from "@ph/shared";
+import { eq, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { adminRoutes } from "./admin.js";
+import { internalRoutes } from "./internal.js";
 import { startConsumers } from "./consumers.js";
 import { applications } from "./schema.js";
 
@@ -16,6 +18,8 @@ const { app, db, clock, broker } = svc;
 
 await startConsumers(broker, db);
 adminRoutes(app, db, clock);
+internalRoutes(app, db);
+const objects = await createObjectStore();
 
 const Mobile = z.string().regex(/^[6-9]\d{9}$/, "a 10-digit Indian mobile number");
 const NewApplication = z.object({
@@ -86,6 +90,40 @@ app.get("/applications/:id", async (req, res) => {
   if (!row) return void res.status(404).json({ error: "not found" });
   const { idempotencyKey: _k, ...publicRow } = row;
   res.json(publicRow);
+});
+
+const imageType = (b: Buffer) =>
+  b.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ? { ext: "jpg", type: "image/jpeg" }
+  : b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? { ext: "png", type: "image/png" }
+  : undefined;
+
+/**
+ * Upload or replace the candidate's photo. Each upload is a new numbered object; the row update
+ * and candidate.photo-updated.v1 commit together, so admit cards are regenerated exactly when
+ * the photo really changed.
+ */
+app.put("/applications/:id/photo", express.raw({ type: ["image/*", "application/octet-stream"], limit: "2mb" }), async (req, res) => {
+  const id = z.uuid().parse(req.params.id);
+  const body = req.body as Buffer;
+  const kind = Buffer.isBuffer(body) ? imageType(body) : undefined;
+  if (!kind) throw new HttpError(415, "photo must be a JPEG or PNG image");
+  const [exists] = await db.select({ id: applications.id }).from(applications).where(eq(applications.id, id));
+  if (!exists) throw new HttpError(404, "no such application");
+  // Upload first to a unique key, outside any transaction (no DB connection held across S3).
+  // A failed commit leaves only an unreferenced object, never a row pointing at a missing one.
+  const photoKey = `photos/${id}/${randomUUID()}.${kind.ext}`;
+  await objects.put(photoKey, body, kind.type);
+  const out = await db.transaction(async (tx) => {
+    const [row] = await tx.update(applications).set({ photoVersion: sql`${applications.photoVersion} + 1`, photoKey })
+      .where(eq(applications.id, id)).returning({ photoVersion: applications.photoVersion });
+    const photoVersion = row!.photoVersion;
+    await appendOutbox(tx, makeEvent({
+      type: "candidate.photo-updated", version: 1, aggregateId: id, producer: "registration",
+      payload: { applicantId: id, photoVersion, photoKey },
+    }, clock));
+    return { photoVersion };
+  });
+  res.json(out);
 });
 
 svc.listen();

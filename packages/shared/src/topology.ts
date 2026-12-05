@@ -10,4 +10,8 @@ export const TOPOLOGY: QueueSpec[] = [
   { queue: "registration.fee-settled", bindings: ["fee.settled.v1"] },
   { queue: "payment.refund-worker", bindings: ["payment.refund-requested.v1"] },
   { queue: "registration.allocation-worker", bindings: ["allocation.run-requested.v1"] },
+  { queue: "admitcard.release", bindings: ["admitcard.release-requested.v1"] },
+  // Priority queue: bulk chunks at 1, a single reissued card at 10 (it overtakes the bulk run).
+  { queue: "admitcard.generate", bindings: ["admitcard.generate-requested.v1"], maxPriority: 10 },
+  { queue: "admitcard.photo-updated", bindings: ["candidate.photo-updated.v1"] },
 ];

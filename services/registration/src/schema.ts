@@ -9,6 +9,9 @@ export const applications = pgTable("applications", {
   fullName: text("full_name").notNull(),
   /** Identifies the candidate: one application per mobile number (unique index). */
   mobile: text("mobile").notNull().unique(),
+  /** 0 = no photo yet. Each upload is a new object photos/<id>/v<n>; the version travels in events. */
+  photoVersion: integer("photo_version").notNull().default(0),
+  photoKey: text("photo_key"),
   dob: date("dob").notNull(),
   appliedAt: timestamp("applied_at", { withTimezone: true }).notNull(),
   districtPrefs: smallint("district_prefs").array().notNull(),

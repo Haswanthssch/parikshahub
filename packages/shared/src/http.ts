@@ -34,8 +34,12 @@ export function errorHandler(log: Logger): ErrorRequestHandler {
     const traceId = currentTraceId();
     if (err instanceof ZodError) return void res.status(400).json({ error: "invalid request", issues: err.issues, traceId });
     if (err instanceof HttpError) return void res.status(err.status).json({ error: err.message, traceId });
+    // body-parser errors (body too large, bad JSON) carry their own 4xx status.
+    const status = (err as { status?: number }).status;
+    if (typeof status === "number" && status >= 400 && status < 500) return void res.status(status).json({ error: (err as Error).message, traceId });
     log.error({ err }, "unhandled request error");
     res.status(500).json({ error: "internal error", traceId });
   };
 }
 export type { Express, Request, Response } from "express";
+export { default as express } from "express";
