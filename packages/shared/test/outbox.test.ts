@@ -91,6 +91,25 @@ describe("outbox relay", () => {
 });
 
 describe("inbox", () => {
+  it("waits for a whole batch's confirms together, not one at a time (throughput)", async () => {
+    await conn.db.transaction(async (tx) => { for (let i = 0; i < 20; i++) await appendOutbox(tx, ev(i)); });
+    let pending = 0, maxPending = 0;
+    const order: number[] = [];
+    const slow: Publisher = {
+      publish: (e) => {
+        order.push((e.payload as { i: number }).i);
+        pending++; maxPending = Math.max(maxPending, pending);
+        return new Promise((r) => setTimeout(() => { pending--; r(); }, 20));
+      },
+    };
+    const started = Date.now();
+    await createRelay({ db: conn.db, publisher: slow }).runOnce();
+    expect(maxPending).toBe(20);
+    expect(order).toEqual([...Array(20).keys()]); // still sent in outbox order
+    expect(Date.now() - started).toBeLessThan(20 * 20);
+    expect(await unpublished()).toBe(0);
+  });
+
   it("claimInbox is true the first time and false after", async () => {
     const id = ev().eventId;
     expect(await conn.db.transaction((tx) => claimInbox(tx, "c1", id))).toBe(true);

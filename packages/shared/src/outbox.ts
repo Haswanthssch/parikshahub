@@ -27,8 +27,11 @@ export interface Publisher {
   publish(e: EventEnvelope): Promise<void>;
 }
 
-export async function appendOutbox(tx: Tx, e: EventEnvelope): Promise<void> {
-  await tx.insert(outbox).values({ eventId: e.eventId, routingKey: routingKey(e), envelope: e });
+/** Writes one or more events in the caller's transaction (one INSERT, ids in the given order). */
+export async function appendOutbox(tx: Tx, e: EventEnvelope | EventEnvelope[]): Promise<void> {
+  const list = Array.isArray(e) ? e : [e];
+  if (!list.length) return;
+  await tx.insert(outbox).values(list.map((x) => ({ eventId: x.eventId, routingKey: routingKey(x), envelope: x })));
 }
 
 export function createRelay(o: {
@@ -36,7 +39,7 @@ export function createRelay(o: {
   publisher: Publisher;
   batchSize?: number;
   intervalMs?: number;
-  /** Max wait for one broker confirm; on timeout the batch rolls back and is retried. */
+  /** Max wait for a batch's broker confirms; on timeout the batch rolls back and is retried. */
   publishTimeoutMs?: number;
   afterPublishHook?: (e: EventEnvelope) => void;
   onError?: (err: unknown) => void;
@@ -58,10 +61,12 @@ export function createRelay(o: {
       const { rows } = await tx.execute<{ id: number; envelope: EventEnvelope }>(
         sql`select id, envelope from outbox where published_at is null order by id limit ${batchSize} for update skip locked`,
       );
-      for (const r of rows) {
-        await withTimeout(o.publisher.publish(r.envelope), publishTimeoutMs, "outbox publish");
-        o.afterPublishHook?.(r.envelope);
-      }
+      // Send the whole batch in id order, then wait for all confirms together: one round trip per
+      // batch instead of per message. Any failure or timeout rolls the whole batch back (re-sent later).
+      await withTimeout(
+        Promise.all(rows.map((r) => o.publisher.publish(r.envelope).then(() => o.afterPublishHook?.(r.envelope)))),
+        publishTimeoutMs, "outbox publish batch",
+      );
       if (rows.length) {
         const ids = rows.map((r) => Number(r.id));
         await tx.update(outbox).set({ publishedAt: sql`now()` }).where(inArray(outbox.id, ids));

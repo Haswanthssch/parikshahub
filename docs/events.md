@@ -66,6 +66,14 @@ Delivery rules:
 - **Payload:** `{ runId, inputHash, outputHash, allocated, unallocated, outsidePreference }`
 - **Consumers:** none yet (admit card generation, C3).
 
+## Unrouted events
+- The `ph.events` exchange has the alternate exchange `ph.unrouted` (fanout) → queue `ph.unrouted`, max length 100,000, oldest dropped first.
+- An event no queue is bound to lands there instead of being dropped, for example a new version nobody consumes yet.
+
+## Dead letters
+- `node --import tsx tools/redrive.ts <queue>` moves `<queue>.dlq` back to `<queue>` with the attempt counter reset.
+- The previous error is kept in the header `x-redriven-after`.
+
 ## Webhooks received
 ### Gateway callback `POST /gateway/callback` (payment)
 - Body: `{ attemptId, gatewayTxnId, status: success|failed|pending, amountPaise }`

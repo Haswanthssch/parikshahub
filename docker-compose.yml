@@ -28,7 +28,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-    ports: ["5433:5432"] # host 5432 is often taken by a local Postgres
+    ports: ["127.0.0.1:5433:5432"] # host 5432 is often taken by a local Postgres
     mem_limit: 1g
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ph -d ph"]
@@ -38,7 +38,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]
     mem_limit: 256m
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -52,7 +52,7 @@ services:
     hostname: rabbitmq
     volumes: [rmqdata:/var/lib/rabbitmq]
     environment: { RABBITMQ_DEFAULT_USER: ph, RABBITMQ_DEFAULT_PASS: ph }
-    ports: ["5672:5672", "15672:15672"]
+    ports: ["127.0.0.1:5672:5672", "127.0.0.1:15672:15672"]
     mem_limit: 512m
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
@@ -65,7 +65,7 @@ services:
     image: chrislusf/seaweedfs:latest
     command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-volume.max=0", "-master.volumeSizeLimitMB=256"]
     volumes: [s3data:/data]
-    ports: ["8333:8333"]
+    ports: ["127.0.0.1:8333:8333"]
     mem_limit: 512m
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status && wget -q -O /dev/null http://127.0.0.1:8333/status"]
@@ -115,7 +115,7 @@ services:
   simulators:
     <<: *node
     command: ["node", "--import", "tsx", "simulators/src/main.ts"]
-    ports: ["4100:4100"]
+    ports: ["127.0.0.1:4100:4100"] # simulator controls (/sim/*) must never be public
     depends_on: {}
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4100/health"]

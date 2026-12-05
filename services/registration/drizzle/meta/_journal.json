@@ -36,6 +36,13 @@
       "when": 1796459540568,
       "tag": "0004_lonely_jackpot",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796460770841,
+      "tag": "0005_curvy_lady_bullseye",
+      "breakpoints": true
     }
   ]
 }

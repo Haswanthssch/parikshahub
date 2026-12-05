@@ -17,8 +17,10 @@ const { app, db, clock, broker } = svc;
 await startConsumers(broker, db);
 adminRoutes(app, db, clock);
 
+const Mobile = z.string().regex(/^[6-9]\d{9}$/, "a 10-digit Indian mobile number");
 const NewApplication = z.object({
   fullName: z.string().trim().min(1).max(200),
+  mobile: Mobile,
   dob: z.iso.date(),
   districtPrefs: z
     .array(z.number().int().min(1).max(30))
@@ -31,7 +33,7 @@ const NewApplication = z.object({
 type NewApplication = z.infer<typeof NewApplication>;
 
 const sameRequest = (row: typeof applications.$inferSelect, b: NewApplication) =>
-  row.fullName === b.fullName && row.dob === b.dob && row.districtPrefs.join() === b.districtPrefs.join() &&
+  row.fullName === b.fullName && row.mobile === b.mobile && row.dob === b.dob && row.districtPrefs.join() === b.districtPrefs.join() &&
   row.needsGroundFloor === b.needsGroundFloor && row.needsScribe === b.needsScribe && row.feeWaiver === b.feeWaiver;
 
 /**
@@ -48,7 +50,7 @@ app.post("/applications", async (req, res) => {
     const [created] = await tx
       .insert(applications)
       .values({ ...body, idempotencyKey: key, appliedAt: clock.now() })
-      .onConflictDoNothing({ target: applications.idempotencyKey })
+      .onConflictDoNothing()
       .returning();
     if (created) {
       await appendOutbox(tx, makeEvent({
@@ -60,12 +62,21 @@ app.post("/applications", async (req, res) => {
       }, clock));
       return { status: 201, row: created };
     }
+    // Conflict on the Idempotency-Key (a retry) or on the mobile (the same candidate again).
     const [existing] = await tx.select().from(applications).where(eq(applications.idempotencyKey, key));
-    if (!existing || !sameRequest(existing, body)) throw new HttpError(409, "Idempotency-Key was already used with a different request");
-    return { status: 200, row: existing };
+    if (existing) {
+      if (!sameRequest(existing, body)) throw new HttpError(409, "Idempotency-Key was already used with a different request");
+      return { status: 200, row: existing };
+    }
+    const [mine] = await tx.select({ id: applications.id }).from(applications).where(eq(applications.mobile, body.mobile));
+    if (mine) return { status: 409, conflict: mine.id };
+    throw new HttpError(409, "conflicting application; retry");
   });
 
-  const { idempotencyKey: _k, ...publicRow } = result.row;
+  if ("conflict" in result) {
+    return void res.status(409).json({ error: "an application already exists for this mobile number", applicationId: result.conflict });
+  }
+  const { idempotencyKey: _k, ...publicRow } = result.row!;
   res.status(result.status).json(publicRow);
 });
 

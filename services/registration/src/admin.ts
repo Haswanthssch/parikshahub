@@ -16,6 +16,7 @@ const CentreIn = z.object({
 const BulkApplicant = z.object({
   id: z.uuid(),
   fullName: z.string().min(1).max(200),
+  mobile: z.string().regex(/^[6-9]\d{9}$/),
   dob: z.iso.date(),
   appliedAt: z.iso.datetime(),
   districtPrefs: z.array(z.number().int().min(1).max(30)).length(3).refine((p) => new Set(p).size === 3),
@@ -51,15 +52,13 @@ export function adminRoutes(app: Express, db: Db, clock: Clock) {
     const list = z.object({ applicants: z.array(BulkApplicant).min(1).max(5000) }).parse(req.body).applicants;
     const inserted = await db.transaction(async (tx) => {
       const rows = await tx.insert(applications).values(list.map((a) => ({
-        id: a.id, idempotencyKey: `bulk:${a.id}`, fullName: a.fullName, dob: a.dob, appliedAt: new Date(a.appliedAt),
+        id: a.id, idempotencyKey: `bulk:${a.id}`, fullName: a.fullName, mobile: a.mobile, dob: a.dob, appliedAt: new Date(a.appliedAt),
         districtPrefs: a.districtPrefs, needsGroundFloor: a.needsGroundFloor, needsScribe: a.needsScribe, feeWaiver: a.feeWaiver,
       }))).onConflictDoNothing().returning({ id: applications.id, feeWaiver: applications.feeWaiver });
-      for (const r of rows) {
-        await appendOutbox(tx, makeEvent({
-          type: "application.submitted", version: 1, aggregateId: r.id, producer: "registration",
-          payload: { applicationId: r.id, feeWaiver: r.feeWaiver },
-        }, clock));
-      }
+      await appendOutbox(tx, rows.map((r) => makeEvent({
+        type: "application.submitted", version: 1, aggregateId: r.id, producer: "registration",
+        payload: { applicationId: r.id, feeWaiver: r.feeWaiver },
+      }, clock)));
       return rows.length;
     });
     res.json({ inserted, skipped: list.length - inserted });

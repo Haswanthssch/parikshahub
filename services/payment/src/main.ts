@@ -8,7 +8,8 @@ import { feeAccounts, paymentAttempts, refunds } from "./schema.js";
 
 const { svc, deps } = await bootPayment("payment", 4002);
 const { app, db, broker, clock, log } = svc;
-const GATEWAY_SECRET = process.env.GATEWAY_SECRET ?? "dev-gateway-secret";
+const GATEWAY_SECRET = process.env.GATEWAY_SECRET;
+if (!GATEWAY_SECRET) throw new Error("GATEWAY_SECRET must be set"); // no known default: forged callbacks would mark fees paid
 
 await startConsumers(broker, db, clock);
 

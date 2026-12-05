@@ -20,17 +20,18 @@ function env(name: string, fallback?: string): string {
  */
 export async function bootService(o: { name: string; database: string; migrationsFolder: string; port: number }) {
   const log = createLogger(o.name);
-  const { db, pool } = createDb(`${env("PG_URL_BASE", "postgres://ph:ph@localhost:5433")}/${o.database}`);
+  const { db, pool } = createDb(`${env("PG_URL_BASE", "postgres://ph:ph@localhost:5433")}/${o.database}`, Number(env("PG_POOL_MAX", "20")));
   await migrateWithLock(db, o.migrationsFolder);
   const redis = new Redis(env("REDIS_URL", "redis://localhost:6379"));
   const clock = await createRedisClock(redis);
-  const broker = await connectBroker(env("AMQP_URL", "amqp://ph:ph@localhost:5672"), log);
+  const broker = await connectBroker(env("AMQP_URL", "amqp://ph:ph@localhost:5672"), log, undefined, { name: o.name });
   await declareTopology(broker, TOPOLOGY); // before the relay publishes anything
   const relay = createRelay({ db, publisher: broker, onError: (err) => log.error({ err }, "outbox relay error") });
   relay.start();
+  // Healthy = can serve requests. A Redis or RabbitMQ blip does not make the API unhealthy:
+  // the clock keeps its last offset and events wait in the outbox.
   const app = createHttpApp(log, async () => {
     await db.execute(sql`select 1`);
-    await redis.ping();
   });
 
   const listen = () => {

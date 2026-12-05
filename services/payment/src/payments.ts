@@ -1,4 +1,4 @@
-import { appendOutbox, HttpError, makeEvent, type Clock, type Db, type Logger, type Tx } from "@ph/shared";
+import { appendOutbox, HttpError, makeEvent, runWithTrace, type Clock, type Db, type Logger, type Tx } from "@ph/shared";
 import { and, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { decide, type AttemptStatus, type Signal } from "./decide.js";
 import type { GatewayClient } from "./gateway-client.js";
@@ -94,7 +94,10 @@ export async function applySignal(d: Deps, attemptId: string, s: Signal & { gate
   return d.db.transaction(async (tx) => {
     const [peek] = await tx.select({ applicantId: paymentAttempts.applicantId }).from(paymentAttempts).where(eq(paymentAttempts.id, attemptId));
     if (!peek) return { code: 404 as const };
-    await lockFee(tx, peek.applicantId);
+    const fee = await lockFee(tx, peek.applicantId);
+    // Gateway callbacks and reconciler polls are new requests with new trace ids. Events about this
+    // fee carry the trace id of the original application, so one id follows the candidate end to end.
+    const traced = <T>(fn: () => T): T => (fee ? runWithTrace(fee.traceId, fn) : fn());
     const [attempt] = await tx.select().from(paymentAttempts).where(eq(paymentAttempts.id, attemptId)).for("update");
     const a = attempt!;
     const [other] = await tx.select({ id: paymentAttempts.id }).from(paymentAttempts).where(and(
@@ -117,15 +120,15 @@ export async function applySignal(d: Deps, attemptId: string, s: Signal & { gate
     for (const effect of decision.effects) {
       if (effect === "mark_fee_paid") {
         await tx.update(feeAccounts).set({ status: "paid" }).where(eq(feeAccounts.applicantId, a.applicantId));
-        await appendOutbox(tx, makeEvent({
+        await appendOutbox(tx, traced(() => makeEvent({
           type: "fee.settled", version: 1, aggregateId: a.applicantId, producer: "payment",
           payload: { applicantId: a.applicantId, method: "payment", attemptId: a.id, amountPaise: a.amountPaise },
-        }, d.clock));
+        }, d.clock)));
       } else {
         const [refund] = await tx.insert(refunds).values({
           attemptId: a.id, amountPaise: a.amountPaise, status: "requested", createdAt: now, lastPublishedAt: now,
         }).onConflictDoNothing().returning();
-        if (refund) await appendOutbox(tx, refundRequested(d.clock, refund, a.applicantId));
+        if (refund) await appendOutbox(tx, traced(() => refundRequested(d.clock, refund, a.applicantId)));
       }
     }
     if (decision.next !== a.status) d.log.info({ attemptId, from: a.status, to: decision.next, source: s.source }, "attempt transition");
@@ -149,16 +152,17 @@ export async function reconcileOnce(d: Deps, staleAfterMs: number, failedRecheck
   const now = d.clock.now().getTime();
   const stale = new Date(now - staleAfterMs).toISOString();
   const windowStart = new Date(now - failedRecheckWindowMs).toISOString();
-  const due = await d.db.select({ id: paymentAttempts.id, status: paymentAttempts.status, amountPaise: paymentAttempts.amountPaise })
-    .from(paymentAttempts)
-    .where(and(
-      sql`${paymentAttempts.updatedAt} < ${stale}`,
-      or(
-        eq(paymentAttempts.status, "initiated"),
-        and(eq(paymentAttempts.status, "failed"), eq(paymentAttempts.gatewayClosed, false), sql`${paymentAttempts.createdAt} > ${windowStart}`),
-      ),
-    ))
-    .orderBy(paymentAttempts.updatedAt).limit(batch);
+  // Claim a batch atomically: SKIP LOCKED + bumping updated_at is a lease, so other reconciler
+  // copies neither wait on these rows nor see them as stale until staleAfterMs passes again.
+  const { rows: due } = await d.db.execute<{ id: string; status: string; amountPaise: number }>(sql`
+    update payment_attempts set updated_at = ${d.clock.now().toISOString()}
+    where id in (
+      select id from payment_attempts
+      where updated_at < ${stale}
+        and (status = 'initiated' or (status = 'failed' and gateway_closed = false and created_at > ${windowStart}))
+      order by updated_at limit ${batch}
+      for update skip locked)
+    returning id, status, amount_paise as "amountPaise"`);
 
   for (const a of due) {
     try {

@@ -4,8 +4,12 @@ export const REG = process.env.REGISTRATION_URL ?? "http://localhost:4001";
 export const PAY = process.env.PAYMENT_URL ?? "http://localhost:4002";
 export const GW = process.env.SIM_GATEWAY_URL ?? "http://localhost:4100";
 
+/** A random, valid Indian mobile number: candidates are unique by mobile. */
+export const mobile = () => `9${String(Math.floor(Math.random() * 1e9)).padStart(9, "0")}`;
+
 export const applicationBody = (over: Record<string, unknown> = {}) => ({
   fullName: "Test Candidate",
+  mobile: mobile(),
   dob: "2000-01-15",
   districtPrefs: [3, 7, 12],
   needsGroundFloor: false,

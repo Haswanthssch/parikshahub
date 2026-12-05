@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
-import { eventually, http, REG } from "./helpers.js";
+import { eventually, http, mobile, REG } from "./helpers.js";
 
 const run = async () => (await http("POST", `${REG}/admin/allocation/runs`, {})).json.runId as string;
 const getRun = async (id: string) => (await http("GET", `${REG}/admin/allocation/runs/${id}`)).json;
@@ -24,7 +24,7 @@ beforeAll(async () => {
     const d1 = 1 + Math.floor(rnd() * 10);
     return {
       id: randomUUID(),
-      fullName: `Seed ${i}`,
+      fullName: `Seed ${i}`, mobile: mobile(),
       dob: "2000-01-01",
       appliedAt: new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString(),
       districtPrefs: [d1, (d1 % 10) + 1, ((d1 + 1) % 10) + 1],

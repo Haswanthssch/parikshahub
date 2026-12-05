@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { eventually, http, REG } from "./helpers.js";
+import { eventually, http, mobile, REG } from "./helpers.js";
 
 const tag = randomUUID().slice(0, 6);
 const code = `AAA-GUARD-${tag}`; // sorts before seeded centre codes, so it is chosen first in district 30
@@ -13,7 +13,7 @@ describe("C2 review fixes: centre changes cannot undercut a current allocation",
     const ids = Array.from({ length: 3 }, () => randomUUID());
     await http("POST", `${REG}/admin/applications/bulk`, {
       applicants: ids.map((id, i) => ({
-        id, fullName: `Guard ${i}`, dob: "2000-01-01", appliedAt: "2020-01-01T00:00:0" + i + ".000Z",
+        id, fullName: `Guard ${i}`, mobile: mobile(), dob: "2000-01-01", appliedAt: "2020-01-01T00:00:0" + i + ".000Z",
         districtPrefs: [30, 29, 28], needsGroundFloor: true, needsScribe: false, feeWaiver: true,
       })),
     });
