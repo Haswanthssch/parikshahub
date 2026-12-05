@@ -5,13 +5,16 @@ import type { GatewayClient } from "./gateway-client.js";
 import { feeAccounts, paymentAttempts, refunds } from "./schema.js";
 
 export const EXAM_FEE = "exam_fee";
+/** Answer key objection fee. Its fee account and attempts use the objection id as the payer id (applicant_id). */
+export const OBJECTION = "objection";
+export const OBJECTION_FEE_PAISE = 10_000;
 export interface Deps { db: Db; clock: Clock; log: Logger; gateway: GatewayClient; callbackUrl: string }
 
 const lockFee = async (tx: Tx, applicantId: string) =>
   (await tx.select().from(feeAccounts).where(eq(feeAccounts.applicantId, applicantId)).for("update"))[0];
 
-const unclosedFailed = (applicantId: string) => and(
-  eq(paymentAttempts.applicantId, applicantId), eq(paymentAttempts.purpose, EXAM_FEE),
+const unclosedFailed = (applicantId: string, purpose: string) => and(
+  eq(paymentAttempts.applicantId, applicantId), eq(paymentAttempts.purpose, purpose),
   eq(paymentAttempts.status, "failed"), eq(paymentAttempts.gatewayClosed, false),
 );
 
@@ -30,20 +33,20 @@ export async function closeAtGateway(d: Deps, a: { id: string; amountPaise: numb
 }
 
 /**
- * Start (or resume) paying the exam fee. Never creates a second open attempt, and never creates a
- * new one while an earlier "failed" attempt could still be charged: those are voided first.
+ * Start (or resume) paying a fee (the exam fee, or an objection fee). Never creates a second open attempt, and
+ * never creates a new one while an earlier "failed" attempt could still be charged: those are voided first.
  */
-export async function startPayment(d: Deps, applicantId: string) {
+export async function startPayment(d: Deps, applicantId: string, purpose = EXAM_FEE) {
   // Phase 1: reuse an open attempt, or find earlier failed attempts that are not yet voided.
   const first = await d.db.transaction(async (tx) => {
     const fee = await lockFee(tx, applicantId);
-    if (!fee) throw new HttpError(404, "no fee account for this applicant");
+    if (!fee || fee.purpose !== purpose) throw new HttpError(404, "no fee account for this applicant");
     if (fee.status !== "awaiting_payment") throw new HttpError(409, `fee is ${fee.status}`);
     const [open] = await tx.select().from(paymentAttempts).where(and(
-      eq(paymentAttempts.applicantId, applicantId), eq(paymentAttempts.purpose, EXAM_FEE), eq(paymentAttempts.status, "initiated"),
+      eq(paymentAttempts.applicantId, applicantId), eq(paymentAttempts.purpose, purpose), eq(paymentAttempts.status, "initiated"),
     ));
     if (open) return { open };
-    return { toClose: await tx.select().from(paymentAttempts).where(unclosedFailed(applicantId)) };
+    return { toClose: await tx.select().from(paymentAttempts).where(unclosedFailed(applicantId, purpose)) };
   });
 
   let result: { status: number; attempt: typeof paymentAttempts.$inferSelect };
@@ -64,14 +67,14 @@ export async function startPayment(d: Deps, applicantId: string) {
       const fee = await lockFee(tx, applicantId);
       if (fee!.status !== "awaiting_payment") throw new HttpError(409, `fee is ${fee!.status}`);
       const [open] = await tx.select().from(paymentAttempts).where(and(
-        eq(paymentAttempts.applicantId, applicantId), eq(paymentAttempts.purpose, EXAM_FEE), eq(paymentAttempts.status, "initiated"),
+        eq(paymentAttempts.applicantId, applicantId), eq(paymentAttempts.purpose, purpose), eq(paymentAttempts.status, "initiated"),
       ));
       if (open) return { status: 200, attempt: open };
-      const [stillOpen] = await tx.select({ id: paymentAttempts.id }).from(paymentAttempts).where(unclosedFailed(applicantId));
+      const [stillOpen] = await tx.select({ id: paymentAttempts.id }).from(paymentAttempts).where(unclosedFailed(applicantId, purpose));
       if (stillOpen) throw new HttpError(503, "an earlier payment attempt is still being verified with the gateway; try again shortly");
       const now = d.clock.now();
       const [created] = await tx.insert(paymentAttempts).values({
-        applicantId, purpose: EXAM_FEE, amountPaise: fee!.amountPaise, status: "initiated", createdAt: now, updatedAt: now,
+        applicantId, purpose, amountPaise: fee!.amountPaise, status: "initiated", createdAt: now, updatedAt: now,
       }).returning();
       return { status: 201, attempt: created! };
     });
@@ -120,7 +123,10 @@ export async function applySignal(d: Deps, attemptId: string, s: Signal & { gate
     for (const effect of decision.effects) {
       if (effect === "mark_fee_paid") {
         await tx.update(feeAccounts).set({ status: "paid" }).where(eq(feeAccounts.applicantId, a.applicantId));
-        await appendOutbox(tx, traced(() => makeEvent({
+        await appendOutbox(tx, traced(() => makeEvent(a.purpose === OBJECTION ? {
+          type: "objection-fee.settled", version: 1, aggregateId: a.applicantId, producer: "payment",
+          payload: { objectionId: a.applicantId, attemptId: a.id, amountPaise: a.amountPaise },
+        } : {
           type: "fee.settled", version: 1, aggregateId: a.applicantId, producer: "payment",
           payload: { applicantId: a.applicantId, method: "payment", attemptId: a.id, amountPaise: a.amountPaise },
         }, d.clock)));
@@ -136,11 +142,30 @@ export async function applySignal(d: Deps, attemptId: string, s: Signal & { gate
   });
 }
 
-const refundRequested = (clock: Clock, r: { id: string; attemptId: string; amountPaise: number }, applicantId: string) =>
+const refundRequested = (clock: Clock, r: { id: string; attemptId: string; amountPaise: number; reason: string }, applicantId: string) =>
   makeEvent({
     type: "payment.refund-requested", version: 1, aggregateId: applicantId, producer: "payment",
-    payload: { refundId: r.id, attemptId: r.attemptId, applicantId, amountPaise: r.amountPaise, reason: "duplicate_charge" },
+    payload: { refundId: r.id, attemptId: r.attemptId, applicantId, amountPaise: r.amountPaise, reason: r.reason },
   }, clock);
+
+/**
+ * An upheld objection's fee goes back: one refund on its successful attempt. The refund is unique per attempt,
+ * so a repeated "upheld" event (or a second decision run) can never request it twice; the refund worker
+ * and the gateway's refundId key make paying it out exactly once.
+ */
+export async function refundUpheldObjection(tx: Tx, clock: Clock, objectionId: string) {
+  const [a] = await tx.select().from(paymentAttempts).where(and(
+    eq(paymentAttempts.applicantId, objectionId), eq(paymentAttempts.purpose, OBJECTION), eq(paymentAttempts.status, "succeeded"),
+  ));
+  // Scoring decides only objections whose payment succeeded, so this is a bug or a race: retry, then DLQ.
+  if (!a) throw new Error(`objection ${objectionId} has no successful payment to refund`);
+  const now = clock.now();
+  const [refund] = await tx.insert(refunds).values({
+    attemptId: a.id, amountPaise: a.amountPaise, status: "requested", reason: "objection_upheld", createdAt: now, lastPublishedAt: now,
+  }).onConflictDoNothing().returning();
+  if (refund) await appendOutbox(tx, refundRequested(clock, refund, objectionId));
+  return refund ?? null;
+}
 
 /**
  * One reconciler pass:

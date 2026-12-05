@@ -5,6 +5,7 @@ import { bootScoring } from "./deps.js";
 import { alerts, normalisations, rescores, sheets } from "./schema.js";
 import { finaliseKey, marksPage, publishable } from "./publication.js";
 import { candidateTrace, normaliseExam, pendingScores, publishKey, submitReview } from "./scoring.js";
+import { decideQuestion, fileObjection, getObjection, listObjections } from "./objections.js";
 
 /** Scoring API: answer keys (experts), manual review queue, normalisation, and per-candidate traceability. */
 const { svc, deps } = await bootScoring("scoring", Number(process.env.PORT ?? 4005));
@@ -79,6 +80,24 @@ svc.app.get("/scoring/candidates/:candidateId", async (req, res) => {
   const id = z.string().min(1).max(64).parse(req.params.candidateId);
   if (!req.query.exam) throw new HttpError(400, "exam is required");
   res.json(await candidateTrace(deps, Exam.parse(req.query.exam), id));
+});
+
+// Answer key objections: the candidate files (and then pays payment's /objection-fees/:id/pay); experts decide per question.
+const Shift = z.coerce.number().int().min(1).max(3);
+const QuestionNo = z.coerce.number().int().min(1).max(300);
+svc.app.post("/objections", async (req, res) => {
+  const b = z.object({ candidateId: z.string().min(1).max(64), exam: Exam, shift: Shift, question: QuestionNo, keyVersion: z.number().int().min(1), claim: z.string().trim().min(3).max(2000) }).parse(req.body);
+  const r = await fileObjection(deps, b);
+  res.status(r.created ? 201 : 200).json({ ...r.objection, feeUrl: `/objection-fees/${r.objection.id}` });
+});
+svc.app.get("/objections/:id", async (req, res) => { res.json(await getObjection(deps, z.uuid().parse(req.params.id))); });
+svc.app.get("/admin/objections", async (req, res) => {
+  const q = z.object({ exam: Exam, shift: Shift, question: QuestionNo.optional(), after: z.uuid().optional(), limit: z.coerce.number().int().min(1).max(1000).default(100) }).parse(req.query);
+  res.json(await listObjections(deps, q));
+});
+svc.app.post("/admin/objections/decisions", async (req, res) => {
+  const b = z.object({ exam: Exam, shift: Shift, question: QuestionNo, upheld: z.boolean(), reason: z.string().trim().min(3).max(500) }).parse(req.body);
+  res.json(await decideQuestion(deps, b));
 });
 
 svc.listen();

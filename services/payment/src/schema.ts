@@ -3,11 +3,15 @@ import { boolean, check, index, integer, pgTable, text, timestamp, uniqueIndex, 
 
 export { inbox, outbox } from "@ph/shared/tables";
 
-/** One row per applicant: what they owe for the exam fee. Amounts are integer paise. */
+/**
+ * One row per thing to pay for: an applicant's exam fee, or one answer key objection (purpose "objection",
+ * keyed by the objection id). Amounts are integer paise.
+ */
 export const feeAccounts = pgTable(
   "fee_accounts",
   {
     applicantId: uuid("applicant_id").primaryKey(),
+    purpose: text("purpose").notNull().default("exam_fee"),
     amountPaise: integer("amount_paise").notNull(),
     status: text("status").notNull(),
     traceId: text("trace_id").notNull(),
@@ -47,7 +51,7 @@ export const paymentAttempts = pgTable(
   ],
 );
 
-/** A refund for a duplicate charge. One per attempt, so it can be requested only once. */
+/** A refund (a duplicate charge, or an upheld objection's fee). One per attempt, so it can be requested only once. */
 export const refunds = pgTable(
   "refunds",
   {
@@ -55,6 +59,7 @@ export const refunds = pgTable(
     attemptId: uuid("attempt_id").notNull().unique(),
     amountPaise: integer("amount_paise").notNull(),
     status: text("status").notNull(),
+    reason: text("reason").notNull().default("duplicate_charge"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     /** When the refund-requested event was last (re)published; the sweeper re-sends stale ones. */
