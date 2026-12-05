@@ -225,6 +225,32 @@ async function i7(): Promise<Check> {
     detail: `${revs.length} revisions; ${bad.length} problems${bad.length ? `: ${bad.slice(0, 3).join("; ")}` : ""} (departments: N/A, not built)` };
 }
 
+/** Invariant 9: every candidate of a settled campaign was reached on some channel; no phone got the same message twice on one channel. */
+async function i9(): Promise<Check> {
+  const now = Date.now() + Number((await redis.get("clock:offsetMs")) ?? 0);
+  const camps = await rows<{ key: string; publish_at: Date; recipients: number; unreached: number }>("notification", `
+    select c.key, c.publish_at, count(r.*)::int recipients,
+      count(r.*) filter (where not exists (select 1 from messages m where m.campaign_key = r.campaign_key and m.candidate_id = r.candidate_id and m.status = 'delivered'))::int unreached
+    from campaigns c left join recipients r on r.campaign_key = c.key group by c.key, c.publish_at`);
+  // A campaign gets 30 minutes from its minute (the brief's target); younger ones are still in flight.
+  const settled = camps.filter((c) => +c.publish_at < now - 30 * 60_000);
+  const unreached = settled.filter((c) => c.unreached > 0);
+  const inFlight = camps.filter((c) => +c.publish_at >= now - 30 * 60_000).reduce((n, c) => n + c.unreached, 0);
+  // Vendor side (the simulators' ledgers): one notification is one (recipient, text); delivered at most once per channel.
+  const dups: string[] = [];
+  let seen = 0;
+  for (const [ch, url] of [["sms", URL.sms], ["whatsapp", URL.wa]] as const) {
+    const per = new Map<string, number>();
+    for (const m of ((await http("GET", `${url}/sim/ledger`)).json?.messages ?? []) as { to: string; text: string; delivered: number }[]) {
+      seen++;
+      per.set(`${m.to}|${m.text}`, (per.get(`${m.to}|${m.text}`) ?? 0) + m.delivered);
+    }
+    for (const [k, n] of per) if (n > 1) dups.push(`${ch}: ${k} delivered ${n} times`);
+  }
+  return { invariant: "9 notified once per channel", status: unreached.length || dups.length ? "FAIL" : "PASS",
+    detail: `${camps.length} campaigns (${settled.length} past 30 min, ${unreached.length} of them with unreached candidates${unreached.length ? `, e.g. ${unreached[0]!.key}: ${unreached[0]!.unreached}` : ""}; ${inFlight} still in flight); ${seen} vendor ledger entries, ${dups.length} duplicates${dups.length ? `: ${dups[0]}` : ""}` };
+}
+
 const notYet = (invariant: string, block: string): Check => ({ invariant, status: "N/A", detail: `not built yet (${block})` });
 
 export async function checkInvariants(): Promise<Check[]> {
@@ -233,7 +259,7 @@ export async function checkInvariants(): Promise<Check[]> {
     await run(i1, "1"), await run(i2, "2"), await run(i3, "3"), await run(i4, "4"), await run(i5, "5"),
     await run(i6, "6"), await run(i7, "7"),
     await run(i8, "8"),
-    notYet("9 notified once per channel", "notifications, N1"),
+    await run(i9, "9"),
     notYet("10 nobody sees another's data", "auth, A1"),
   ];
 }

@@ -317,6 +317,36 @@ async function s12(c: Ctx) {
   must(re.rebuiltHash === rev.meritHash, `scenario 18: ${del} merit rows deleted, rebuilt from history; hash ${re.rebuiltHash.slice(0, 12)} matches the published one`);
 }
 
+/**
+ * Scenario 13: everyone goes through an SMS vendor limited to 100/s that silently drops 2% (WhatsApp is down at
+ * first). Candidates with no receipt are found and reached on WhatsApp once it is back; nobody twice per channel.
+ */
+async function s13(c: Ctx) {
+  const n = Number(values.size ?? 1500);
+  const ids = Array.from({ length: n }, (_, i) => `${c.ns}-c${String(i).padStart(6, "0")}`);
+  const key = `${c.ns}-result`;
+  const N = (p: string) => `${URL.notify}${p}`;
+  try {
+    await http("POST", `${URL.wa}/sim/faults`, { down: true });
+    await http("POST", `${URL.sms}/sim/faults`, { dropRate: 0.02, rate: 100 });
+    log(`fault: WhatsApp down; SMS at 100/s silently dropping 2%; ${n} candidates`);
+    const t0 = Date.now();
+    must((await http("POST", N("/admin/notifications/campaigns"), { key, exam: c.ns, revision: 1, candidateIds: ids })).status === 201, `campaign ${key} started`);
+    await eventually(async () => { const s = (await http("GET", N(`/admin/notifications/campaigns/${key}`))).json; return s.channels.sms.sent + s.channels.sms.delivered === n && s; }, 600_000, "everyone sent by SMS");
+    must(true, `all ${n} sent by SMS in ${((Date.now() - t0) / 1000).toFixed(1)} s (vendor limit 100/s)`);
+    const ledger = (await http("GET", `${URL.sms}/sim/ledger?to=${ids.slice(0, 2000).join(",")}`)).json.messages as { dropped: boolean }[];
+    const dropped = ledger.filter((m) => m.dropped).length;
+    must(dropped > 0, `the SMS vendor silently dropped ${dropped} (accepted, never delivered, no receipt)`);
+    await http("POST", `${URL.wa}/sim/faults`, { down: false });
+    log("WhatsApp back up");
+    const done = await eventually(async () => { const s = (await http("GET", N(`/admin/notifications/campaigns/${key}`))).json; return s.unreached === 0 && s; }, 600_000, "everyone reached");
+    must(done.channels.whatsapp.delivered >= dropped, `everyone reached: ${done.channels.sms.delivered} by SMS, ${done.channels.whatsapp.delivered} by WhatsApp (the unreached were found by missing receipts) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  } finally {
+    await http("POST", `${URL.wa}/sim/faults`, { down: false });
+    await http("POST", `${URL.sms}/sim/faults`, { dropRate: 0.02 });
+  }
+}
+
 const SCENARIOS: Record<string, { title: string; run: (c: Ctx) => Promise<unknown> }> = {
   "1": { title: "fee: gateway timeout, duplicate and late callbacks", run: s1 },
   "2": { title: "allocation (scaled down, --size), worker killed, rerun identical", run: s2 },
@@ -327,6 +357,7 @@ const SCENARIOS: Record<string, { title: string; run: (c: Ctx) => Promise<unknow
   "11": { title: "scoring worker killed mid re-score", run: (c) => s10(c, true) },
   "12": { title: "results live at the minute; lookups keep working with scoring stopped (then 18)", run: s12 },
   "18": { title: "merit list deleted and rebuilt from history, matching exactly (runs scenario 12)", run: s12 },
+  "13": { title: "SMS at 100/s silently dropping 2% (WhatsApp down at first); unreached found and reached; no duplicates", run: s13 },
   "16": { title: "corrupt sheet images reported, nothing blocked (runs scenario 10)", run: (c) => s10(c) },
 };
 
@@ -334,11 +365,11 @@ async function main() {
   if (which === "help" || (!SCENARIOS[which] && which !== "check" && which !== "all")) {
     console.log("usage: runner <scenario|all|check> [--seed N] [--size N]\n");
     for (const [k, v] of Object.entries(SCENARIOS)) console.log(`  ${k.padEnd(3)} ${v.title}`);
-    console.log("  all run 1, 2, 4, 7, 9, 10, 11, 12 in order\n  check  only check the invariants");
+    console.log("  all run 1, 2, 4, 7, 9, 10, 11, 12, 13 in order\n  check  only check the invariants");
     return which === "help";
   }
   await redis.connect();
-  const list = which === "all" ? ["1", "2", "4", "7", "9", "10", "11", "12"] : which === "check" ? [] : [which];
+  const list = which === "all" ? ["1", "2", "4", "7", "9", "10", "11", "12", "13"] : which === "check" ? [] : [which];
   let ok = true;
   for (const s of list) {
     const run = await redis.incr(`runner:${s}:${seed}`);
