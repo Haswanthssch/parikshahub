@@ -1,0 +1,209 @@
+/**
+ * Scenario runner: one command runs a brief scenario end to end against the running system, injects
+ * its faults, then checks every invariant. Inputs and faults come from the seed; each run gets its own
+ * namespace (a run counter in Redis) so the same seed can be run again on the same system.
+ *
+ *   docker compose run --rm runner <scenario|all|check> [--seed 7] [--size N]
+ *   (from the host: pnpm scenario <...>)
+ */
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { parseArgs } from "node:util";
+import { closeAll, eventually, http, redis, rng, URL, uuidFrom } from "./runner/env.js";
+import { killAndRestart } from "./runner/docker.js";
+import { checkInvariants, printChecks } from "./runner/invariants.js";
+
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { seed: { type: "string", default: "1" }, size: { type: "string" } } });
+const which = positionals[0] ?? "help";
+const seed = Number(values.seed);
+const log = (msg: string) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${msg}`);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const must = (ok: unknown, what: string) => { if (!ok) throw new Error(`scenario expectation failed: ${what}`); log(`ok: ${what}`); };
+
+type Ctx = { seed: number; r: () => number; ns: string };
+
+/** Scenario 1: gateway times out, then sends success twice, one copy late. */
+async function s1(c: Ctx) {
+  const mobile = `${6 + (c.seed % 4)}${String(Math.floor(c.r() * 1e9)).padStart(9, "0")}`;
+  const app = await http("POST", `${URL.reg}/applications`, {
+    fullName: `Scenario One ${c.ns}`, mobile, dob: "1999-04-02", districtPrefs: [1 + (c.seed % 30), 2, 3], needsGroundFloor: false, needsScribe: false, feeWaiver: false,
+  }, { "idempotency-key": `s1-${c.ns}` });
+  must(app.status === 201, `applied (${app.json?.id})`);
+  const id = app.json.id as string;
+  await eventually(async () => (await http("GET", `${URL.pay}/fees/${id}`)).status === 200, 30_000, "fee account");
+  const late = 2000 + Math.floor(c.r() * 3000);
+  await http("POST", `${URL.gw}/sim/faults`, { createTimeoutMs: 4000, callbackCopies: 2, lateCopyDelayMs: late });
+  log(`fault: gateway create times out; success callback sent twice, second ${late} ms late`);
+  try {
+    const first = await http("POST", `${URL.pay}/fees/${id}/pay`, {});
+    must(first.status === 201 && first.json.status === "initiated", "first pay accepted while gateway timed out");
+    const again = await http("POST", `${URL.pay}/fees/${id}/pay`, {});
+    must(again.json.attemptId === first.json.attemptId, "retry reuses the same attempt (no second order)");
+    await http("POST", `${URL.gw}/sim/pay/${first.json.attemptId}`, { outcome: "success" });
+    await eventually(async () => (await http("GET", `${URL.pay}/fees/${id}`)).json?.status === "paid", 30_000, "fee paid");
+    await sleep(late + 1500);
+    const ledger = (await http("GET", `${URL.gw}/sim/ledger?attemptId=${first.json.attemptId}`)).json;
+    must(ledger.charges.length === 1, "gateway charged exactly once after both callbacks");
+    await eventually(async () => (await http("GET", `${URL.reg}/applications/${id}`)).json?.feeSettled === true, 30_000, "registration sees fee settled");
+    must(true, "registration sees the fee settled");
+  } finally {
+    await http("POST", `${URL.gw}/sim/faults`, { createTimeoutMs: 0, callbackCopies: 1, lateCopyDelayMs: 0 });
+  }
+}
+
+function runTool(args: string[]) {
+  return new Promise<void>((resolve, reject) => {
+    const p = spawn(process.execPath, ["--import", "tsx", ...args], { stdio: "inherit", env: process.env });
+    p.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${args[0]} exited with ${code}`))));
+  });
+}
+
+async function allocate(label: string) {
+  const runId = (await http("POST", `${URL.reg}/admin/allocation/runs`, {})).json.runId as string;
+  return { runId, wait: () => eventually(async () => {
+    const r = (await http("GET", `${URL.reg}/admin/allocation/runs/${runId}`)).json;
+    if (r.status === "failed") throw new Error(`${label} failed: ${r.error}`);
+    return r.status === "completed" && r;
+  }, 600_000, `${label} to complete`) };
+}
+
+/** Scenario 2 (scaled down): allocation with a worker killed mid-run; a rerun gives the identical result. */
+async function s2(c: Ctx) {
+  const n = Number(values.size ?? 3000);
+  log(`seeding ${n} applicants (seed ${c.seed}; idempotent) and 450 centres`);
+  await runTool(["tools/seed.ts", "--applicants", String(n), "--seed", String(c.seed), "--registration", URL.reg]);
+  const a = await allocate("allocation run 1");
+  await sleep(300 + Math.floor(c.r() * 700));
+  log("fault: SIGKILL allocation-worker during the run");
+  await killAndRestart("allocation-worker");
+  const r1 = await a.wait();
+  must(r1.allocated > 0, `run 1 completed: ${r1.allocated} seated, ${r1.unallocated} unallocated, ${r1.outsidePreference} outside preference`);
+  const b = await allocate("allocation run 2");
+  const r2 = await b.wait();
+  must(r1.inputHash === r2.inputHash && r1.outputHash === r2.outputHash, `rerun on the same data is identical (output ${String(r2.outputHash).slice(0, 12)})`);
+  return r2.id ?? b.runId;
+}
+
+/** Scenario 4 (scaled down): admit card release with a worker crashing mid-way and another SIGKILLed. */
+async function s4(c: Ctx) {
+  const runId = await s2(c); // a fresh completed run gives a fresh release
+  const rel = await http("POST", `${URL.admit}/admin/admit-cards/releases`, { runId });
+  must([200, 202].includes(rel.status), `release requested for run ${runId}`);
+  const releaseId = rel.json.releaseId as string;
+  const crashAfter = 20 + Math.floor(c.r() * 60);
+  await redis.set("faults:admitcard-worker:crashAfter", String(crashAfter));
+  log(`fault: admit card worker crashes after its ${crashAfter}th card (after upload, before commit)`);
+  await sleep(4000 + Math.floor(c.r() * 4000));
+  log("fault: SIGKILL admitcard-worker");
+  await killAndRestart("admitcard-worker");
+  const done = await eventually(async () => {
+    const r = (await http("GET", `${URL.admit}/admin/admit-cards/releases/${releaseId}`)).json;
+    return r.status === "enqueued" && r.check?.queued === 0 && r;
+  }, 1_800_000, "release to finish");
+  must(done.check.missing === 0 && done.check.duplicates === 0, `release finished: ${done.total} cards, missing ${done.check.missing}, duplicates ${done.check.duplicates}`);
+  await redis.del("faults:admitcard-worker:crashAfter");
+}
+
+/** Scenario 7: an upload breaks halfway then resumes; another hub uploads the same batch twice. */
+async function s7(c: Ctx) {
+  const n = Number(values.size ?? 400);
+  const up = (b: object) => http("POST", `${URL.hub}/hub/upload`, b).then((r) => r.json);
+  const batch = (id: string) => http("GET", `${URL.scan}/hub/batches/${id}`).then((r) => r.json);
+  const b1 = `${c.ns}-hub07`, breakAt = Math.floor(n * (0.2 + c.r() * 0.6));
+  const first = await up({ exam: c.ns, hubId: "hub-07", batchId: b1, shift: 1, sheets: n, seed: c.seed, breakAfter: breakAt });
+  must(first.stoppedEarly && first.uploaded === breakAt, `hub-07 upload broke after ${breakAt}/${n}`);
+  const resumed = await up({ exam: c.ns, hubId: "hub-07", batchId: b1, shift: 1, sheets: n, seed: c.seed });
+  must(resumed.uploaded === n - breakAt, `resume sent only the ${n - breakAt} missing sheets`);
+  const b2 = `${c.ns}-hub12`;
+  await up({ exam: c.ns, hubId: "hub-12", batchId: b2, shift: 2, sheets: n, seed: c.seed + 1 });
+  const twice = await up({ exam: c.ns, hubId: "hub-12", batchId: b2, shift: 2, sheets: n, seed: c.seed + 1, force: true });
+  must(twice.duplicates === n && twice.uploaded === 0, `hub-12 uploaded the same batch twice: ${twice.duplicates} duplicates, 0 new`);
+  for (const b of [b1, b2]) { const s = await batch(b); must(s.received === n && !s.missing.length && !s.conflicts.length, `${b}: ${s.received}/${n} received, none missing`); }
+  await eventually(async () => (await http("GET", `${URL.scoring}/admin/scoring/exams/${c.ns}`)).json?.scored + 0 >= 0, 5000, "scoring reachable");
+}
+
+const keyFor = (shift: number) => Array.from({ length: 150 }, (_, i) => ({ accept: ["ABCD"[(i * 7 + shift) % 4]!] }));
+
+/** Scenarios 10 + 16 (and 11 with crash=true): sheets → review → normalise → revised key → re-score → re-normalise. */
+async function s10(c: Ctx, crash = false) {
+  const n = Number(values.size ?? (crash ? 1500 : 200));
+  const S = (p: string) => `${URL.scoring}${p}`;
+  const stats = () => http("GET", S(`/admin/scoring/exams/${c.ns}`)).then((r) => r.json);
+  for (const shift of [1, 2, 3]) await http("POST", S("/admin/keys"), { exam: c.ns, shift, answers: keyFor(shift), reason: "provisional key" });
+  log(`uploading ${3 * n} sheets (every 25th has a smudged mark, every 97th image is corrupt)`);
+  for (const shift of [1, 2, 3]) {
+    const r = (await http("POST", `${URL.hub}/hub/upload`, { exam: c.ns, hubId: `hub-${shift}`, batchId: `${c.ns}-s${shift}`, shift, sheets: n, seed: c.seed + shift, unreadableEvery: 25, corruptEvery: 97 })).json;
+    must(!r.errors?.length, `shift ${shift}: ${r.uploaded} sheets uploaded`);
+  }
+  const s1 = await eventually(async () => { const s = await stats(); return s.scored + s.needsReview + s.corrupt === 3 * n && s; }, 600_000, "every sheet handled");
+  must(true, `scored ${s1.scored}, to review ${s1.needsReview}, corrupt ${s1.corrupt}`);
+  const alerts = (await http("GET", S(`/admin/scoring/alerts?exam=${c.ns}`))).json.alerts;
+  must(alerts.length === s1.corrupt && s1.corrupt > 0, `scenario 16: ${alerts.length} corrupt sheets reported, nothing behind them blocked`);
+  must((await http("POST", S("/admin/normalisations"), { exam: c.ns })).status === 409, "scenario 8: normalisation refuses while reviews are open");
+  for (;;) {
+    const reviews = (await http("GET", S(`/admin/scoring/reviews?exam=${c.ns}`))).json.reviews as { sheetId: string; marks: string[] }[];
+    if (!reviews.length) break;
+    for (const r of reviews) await http("POST", S(`/admin/scoring/reviews/${encodeURIComponent(r.sheetId)}`), { marks: r.marks.map((m) => (m === "?" ? "B" : m)), reviewer: "expert-1" });
+  }
+  const v1 = await eventually(async () => { const s = await stats(); return s.normalisationVersion >= 1 && s; }, 120_000, "normalisation after last review");
+  must(true, `normalisation v${v1.normalisationVersion} after the last review`);
+  // Revised key for shift 2: 3 answers changed, 1 question dropped (positions from the seed).
+  const qs = new Set<number>(); while (qs.size < 4) qs.add(Math.floor(c.r() * 150));
+  const [d, ...changed] = [...qs];
+  const revised = keyFor(2).map((q, i) => (i === d ? { accept: [], dropped: true } : changed.includes(i) ? { accept: [q.accept[0] === "A" ? "B" : "A"] } : q));
+  if (crash) await redis.set("faults:scoring-worker:crashAfter", String(100 + Math.floor(c.r() * 200)));
+  await http("POST", S("/admin/keys"), { exam: c.ns, shift: 2, answers: revised, reason: `objections upheld: q${changed.map((x) => x + 1).join(", q")} corrected, q${d! + 1} dropped` });
+  log(`revised key for shift 2: q${changed.map((x) => x + 1).join(", q")} changed, q${d! + 1} dropped`);
+  if (crash) {
+    await sleep(500 + Math.floor(c.r() * 1500));
+    log("fault: SIGKILL scoring-worker during the re-score (plus a crash switch after N sheets)");
+    await killAndRestart("scoring-worker");
+  }
+  const v2 = await eventually(async () => { const s = await stats(); return s.normalisationVersion > v1.normalisationVersion && s.rescore?.keyVersion === 2 && s; }, 900_000, "re-score and re-normalisation");
+  must(v2.rescore.missing === 0, `shift 2 re-scored against key v2 (${v2.rescore.total} sheets, 0 missing); normalisation v${v2.normalisationVersion}`);
+  const cand = (await http("GET", S(`/admin/scoring/exams/${c.ns}/candidates?shift=2&limit=1`))).json.candidates[0];
+  const why = (await http("GET", S(`/scoring/candidates/${cand}?exam=${c.ns}`))).json;
+  must(why.current.keyVersion === 2 && why.changes.length === 4 && why.changes.some((x: { change: string }) => x.change === "dropped"),
+    `candidate ${cand} sees why: ${why.changes.map((x: { question: number; change: string; before: number; after: number }) => `q${x.question} ${x.change} ${x.before}→${x.after}`).join("; ")}`);
+  if (crash) {
+    const crashes = Number(await redis.get("faults:scoring-worker:crashes"));
+    log(`scoring worker crash switch has fired ${crashes} time(s) in total`);
+    await redis.del("faults:scoring-worker:crashAfter");
+  }
+}
+
+const SCENARIOS: Record<string, { title: string; run: (c: Ctx) => Promise<unknown> }> = {
+  "1": { title: "fee: gateway timeout, duplicate and late callbacks", run: s1 },
+  "2": { title: "allocation (scaled down, --size), worker killed, rerun identical", run: s2 },
+  "4": { title: "admit card release, worker crash + SIGKILL, no gaps or duplicates", run: s4 },
+  "7": { title: "hub upload breaks and resumes; same batch uploaded twice", run: s7 },
+  "10": { title: "revised key: 3 changed, 1 dropped; re-score, re-normalise, explain (includes 8 and 16)", run: (c) => s10(c) },
+  "11": { title: "scoring worker killed mid re-score", run: (c) => s10(c, true) },
+  "16": { title: "corrupt sheet images reported, nothing blocked (runs scenario 10)", run: (c) => s10(c) },
+};
+
+async function main() {
+  if (which === "help" || (!SCENARIOS[which] && which !== "check" && which !== "all")) {
+    console.log("usage: runner <scenario|all|check> [--seed N] [--size N]\n");
+    for (const [k, v] of Object.entries(SCENARIOS)) console.log(`  ${k.padEnd(3)} ${v.title}`);
+    console.log("  all run 1, 2, 4, 7, 10, 11 in order\n  check  only check the invariants");
+    return which === "help";
+  }
+  await redis.connect();
+  const list = which === "all" ? ["1", "2", "4", "7", "10", "11"] : which === "check" ? [] : [which];
+  let ok = true;
+  for (const s of list) {
+    const run = await redis.incr(`runner:${s}:${seed}`);
+    const ns = `s${s}-seed${seed}-run${run}`;
+    // Seeded generator: same seed → same inputs and fault timings (ids are namespaced per run).
+    const r = rng(Number.parseInt(createHash("sha256").update(`${s}|${seed}`).digest("hex").slice(0, 8), 16));
+    log(`=== scenario ${s}: ${SCENARIOS[s]!.title} (seed ${seed}, namespace ${ns}) ===`);
+    try { await SCENARIOS[s]!.run({ seed, r, ns }); log(`scenario ${s}: PASS`); }
+    catch (err) { ok = false; log(`scenario ${s}: FAIL: ${(err as Error).message}`); }
+  }
+  log("=== invariants (whole system) ===");
+  await sleep(list.length ? 3000 : 0); // let in-flight events settle
+  return printChecks(await checkInvariants()) && ok;
+}
+
+main().then(async (ok) => { await closeAll(); process.exit(ok ? 0 : 1); }, async (err) => { console.error(err); await closeAll(); process.exit(1); });

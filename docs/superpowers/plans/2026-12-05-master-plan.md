@@ -1,5 +1,12 @@
 # Master plan: from now to submission
 
+> **Update (Sat 5 Dec, from Algohire): no deployment needed.**
+> - Run locally and record the video.
+> - Build a scaled-down version, explain how it grows, and put the load test results in the docs.
+> - X1 (Oracle VM) is dropped.
+> - L1 (k6) runs locally and its numbers go in operations.md together with the "how it grows" section.
+> - The deadline is unchanged.
+
 **Written:** Sat 5 Dec 2026, 16:07 IST. **Deadline:** Sun 6 Dec, 23:59 IST (about 32 h). No push after the deadline.
 
 **Source of truth:** the brief PDF (`take-home_assessment_….pdf`). Re-read it before every merge and tally the feature against its words (see "Gates").
@@ -26,7 +33,7 @@
 | R1 results read model, publish minute, revisions, merit rebuild | strong (S12), outstanding (S18) | 3.5 h |
 | N1 notifications (SMS and WhatsApp simulators, fallback, dedup) | strong (S13) | 3 h |
 | A1 auth + roles + plain React UI | required (login per role, invariant 10) | 4 h |
-| X1 deployment (Oracle VM, Caddy, HTTPS) | strong | 2 h, **needs the user's VM** |
+| ~~X1 deployment~~ | dropped by Algohire's update | 0 |
 | L1 k6 load test of result lookups + operations.md numbers | required | 1.5 h |
 | D2 openapi.yaml, operations.md, README final | required | 2 h |
 | O1 objections + ₹100 refunds | strong (S9) | 2 h |
@@ -49,7 +56,7 @@
 5. **D1 solution.md.** The **minimum level is complete** here; checkpoint commit and push.
 6. **R1 results:** scenarios 12 and 18, invariants 6 and 7.
 7. **A1 auth + UI:** invariant 10, login per role.
-8. **X1 deploy + L1 load test:** as soon as the VM exists, in parallel with 6–7.
+8. **L1 load test (local k6)** plus the operations.md growth story.
 9. **N1 notifications:** scenario 13, invariant 9.
 10. **O1 objections:** scenario 9.
 11. **S3 centre cancellation + freeze.**

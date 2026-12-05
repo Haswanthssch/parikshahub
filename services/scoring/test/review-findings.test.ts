@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { createDb, createLogger, encodeSheet, fixedClock, type ObjectStore } from "@ph/shared";
+import { fileURLToPath } from "node:url";
+import { createDb, createLogger, scratchDb, encodeSheet, fixedClock, type ObjectStore } from "@ph/shared";
 import { afterAll, describe, expect, it } from "vitest";
 import { candidateTrace, onKeyPublished, onSheetReceived, publishKey, rescoreChunk, submitReview } from "../src/scoring.js";
 
-const { db, pool } = createDb(`${process.env.PG_URL_BASE ?? "postgres://ph:ph@localhost:5433"}/scoring`, 8);
+// A scratch copy of the scoring schema: never the live scoring DB (its relay would publish these test events).
+const { db, pool } = await scratchDb("scoring_test", fileURLToPath(new URL("../drizzle", import.meta.url)), 8);
 afterAll(() => pool.end());
 const key = (c: string, drop = -1) => Array.from({ length: 10 }, (_, i) => (i === drop ? { accept: [], dropped: true } : { accept: [c] }));
 

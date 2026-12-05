@@ -89,6 +89,12 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - scan carries `exam`
   - 3-lakh run (SIGKILL mid-way): scored and normalised in 94 s; a revised key for one shift (1 lakh) re-scored and re-normalised in 53 s; 0 duplicates, DLQs empty
 
+- C6 scenario runner (2026-12-05):
+  - `docker compose run --rm runner <1|2|4|7|10|11|16|all|check> --seed N`, with faults through simulators, Redis switches and Docker API SIGKILL
+  - the invariant checker audits the whole system (I1–5 and I8 checked; the rest N/A until built) and was tested by planting violations
+  - `all --seed 7`: every scenario passed and every built invariant held
+  - tests now use scratch DBs, so they no longer pollute the live service databases
+
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.
 - Local S3 gateway is anonymous; deployment must configure identities.
