@@ -13,6 +13,8 @@ x-node-defaults: &node
     S3_ACCESS_KEY: ph
     S3_SECRET_KEY: ph
     LOG_LEVEL: info
+    GATEWAY_URL: http://simulators:4100
+    GATEWAY_SECRET: dev-gateway-secret # local demo only; deployment sets a real secret
   depends_on: &node-deps
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
@@ -89,6 +91,18 @@ services:
     ports: ["4002:4002"]
     healthcheck: *http-health
 
+  # Payment gateway (and later SMS, WhatsApp, hub, department) simulators with fault switches.
+  simulators:
+    <<: *node
+    command: ["node", "--import", "tsx", "simulators/src/main.ts"]
+    ports: ["4100:4100"]
+    depends_on: {}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4100/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
   # docker compose run --rm tests  -> full test suite inside the compose network
   tests:
     <<: *node
@@ -101,10 +115,12 @@ services:
       <<: *node-env
       REGISTRATION_URL: http://registration-api:4001
       PAYMENT_URL: http://payment-api:4002
+      SIM_GATEWAY_URL: http://simulators:4100
     depends_on:
       <<: *node-deps
       registration-api: { condition: service_healthy }
       payment-api: { condition: service_healthy }
+      simulators: { condition: service_healthy }
 
 volumes:
   pgdata:
