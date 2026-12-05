@@ -133,7 +133,12 @@ export async function rescoreChunk(d: Deps, exam: string, shift: number, keyVers
     made += await d.db.transaction((tx) => insertScores(tx, d, rows.map((r) => ({ ...r, marks: r.marks! })), key));
     await d.afterScored?.(rows.length);
   }
-  await maybeNormalise(d, exam);
+  // Cheap indexed gate: only the last chunk(s) of a re-score go on to the (exam-wide) normalisation check.
+  const [r] = await d.db.select({ total: rescores.total }).from(rescores)
+    .where(and(eq(rescores.exam, exam), eq(rescores.shift, shift), eq(rescores.keyVersion, keyVersion)));
+  const { rows: [c] } = await d.db.execute<{ n: number }>(sql`
+    select count(*)::int as n from scores where exam = ${exam} and shift = ${shift} and key_version = ${keyVersion}`);
+  if (r && c!.n >= r.total) await maybeNormalise(d, exam);
   return made;
 }
 

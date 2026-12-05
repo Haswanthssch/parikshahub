@@ -93,6 +93,20 @@ Delivery rules:
 - **Guarantee:** exactly one per sheet version, however many times or in how many batches it is uploaded (sheet id primary key; property-tested under random duplicate, concurrent, tampered and crash sequences).
 - **Consumers:** scoring (C5).
 
+### `answer-key.published.v1`
+- **Producer:** scoring (`POST /admin/keys`), in the same transaction as the new key version.
+- **Payload:** `{ exam, shift, keyVersion }`
+- **Consumer:** scoring worker (`scoring.key-published`). It enumerates the shift's readable sheets once per key version (`rescores` primary key) and writes the chunk jobs in the same transaction.
+
+### `scoring.rescore-requested.v1`
+- **Payload:** `{ exam, shift, keyVersion, sheetIds[≤1000] }`
+- **Consumer:** scoring worker (`scoring.rescore`, prefetch 4). Idempotent per (sheet version, key version). The last chunk triggers normalisation.
+
+### `normalisation.computed.v1`
+- **Producer:** scoring, with each new normalisation version.
+- **Payload:** `{ exam, normalisationVersion, keyVersions, candidates }`
+- **Consumers:** results (R1).
+
 ## Unrouted events
 - The `ph.events` exchange has the alternate exchange `ph.unrouted` (fanout) → queue `ph.unrouted`, max length 100,000, oldest dropped first.
 - An event no queue is bound to lands there instead of being dropped, for example a new version nobody consumes yet.

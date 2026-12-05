@@ -1,0 +1,55 @@
+# Learning notes 07: Scoring, answer keys, re-scoring, normalisation
+
+## Requirements (brief)
+- **Marking:** +1 correct, −0.25 wrong, 0 blank. A dropped question gives everyone +1. A question with two correct answers accepts either.
+- **Normalisation:** `(raw − shift mean) ÷ shift sd × overall sd + overall mean`, rounded to 2 dp.
+- **S8:** 3,000 unreadable sheets go to people; "the rest of scoring does not wait for them unless it must. Decide when it must."
+- **S10:** a revised key (3 answers changed, 1 dropped) → re-score, re-normalise, and each candidate sees why their marks changed.
+- **S11:** a worker crashes halfway through re-scoring 3 lakh sheets.
+- **S16:** a corrupt image doesn't block anything, and someone is told.
+- **I5:** every mark traces to its sheet image, key version and normalisation version.
+
+## Design
+- **Everything that changes marks is versioned data, never an update:**
+  - answer keys: `(exam, shift, version)`;
+  - sheets: `sheetVersion` from scan;
+  - scores: `(sheet, sheetVersion, keyVersion)` primary key;
+  - normalisations: `(exam, version)`, with the key versions used and a hash of the inputs;
+  - normalised marks: `(exam, version, candidate)`, pointing to the sheet, its version and the key version.
+- **Pipeline:**
+  1. `sheet.received` → the worker reads the PNG from S3 →
+     - **corrupt** (bad CRC, wrong sheet id, or the shift differs from the batch): set aside, alert row, error log; no retry loop, so nothing behind it waits;
+     - **needs_review** (a `?` mark): to the review queue;
+     - **read:** scored against the shift's current key.
+  2. `POST /admin/keys` → new key version and `answer-key.published` → one enumeration → 1,000-sheet chunk jobs → workers score idempotently → the last chunk triggers normalisation.
+  3. Normalisation runs only when nothing is pending. Re-running with unchanged inputs returns the same version.
+- **Key publish vs a sheet arriving at the same moment:** per-(exam, shift) advisory lock, shared for scoring a sheet and exclusive for publishing a key. Either the sheet commits before the key (and the enumeration sees it) or it is scored against the new key.
+  - Proof: `race.test.ts`. Without the shared lock it failed about 1 run in 3; it runs the race 3 times per run.
+
+## Scenario 8 decision ("unless it must")
+- Raw scoring never waits for people.
+- **Normalisation must wait** for the review queue to empty. A shift's mean and sd depend on every sheet in it, so normalising early would change every candidate's mark later.
+- Publishing results (R1) waits for a normalisation built on the final keys (invariant 6).
+- Corrupt sheets don't block normalisation; they are counted in `excluded` and alerted. Results publication must refuse while any are unresolved: a rescan goes through scan's replacement endpoint → `sheetVersion` n+1 → scored normally.
+
+## Why marks changed (S10)
+- `GET /scoring/candidates/:id?exam=` returns:
+  - `current` (sheet, sheet object key, key version, normalisation version, raw, normalised);
+  - the full `history`;
+  - `changes`: each question whose key differs between the previous and the current key version, with `dropped` or `answer changed`, what they marked, and the points before and after.
+
+## Crash during re-score (S11)
+- Fault switch: Redis `faults:scoring-worker:crashAfter=N` → `process.exit(1)` after N sheets. The e2e test asserts it fired and the chain still finished.
+- Each chunk is a message. A crash means redelivery, and `on conflict do nothing` on the score key makes it harmless.
+- Progress = scores for the key version ÷ the re-score total, an indexed count.
+
+## Mistake found at scale (worth remembering)
+- The first 3-lakh run checked "is everything scored?" across the whole exam after **every** chunk, under the normalisation lock.
+  - Chunks queued on the lock until they hit the 120 s statement timeout, and throughput collapsed.
+  - Fix: a cheap indexed gate (scores for this key version ≥ total) first; only the last chunks run the full check.
+  - Lesson: a correctness check that is O(all data) must not sit on the per-item hot path.
+
+## Interview questions
+- *Why per-shift keys?* Each shift sits a different paper. The brief's story (a revised key applied to two shifts but not the third) is why normalisation records the exact key version per shift it used.
+- *Two chunks finish at once: two normalisations?* No. Normalisation takes an advisory lock and compares an input hash. The second sees the same inputs and returns the existing version.
+- *A sheet is rescanned after normalisation.* New `sheetVersion` → scored → a manual or next automatic normalisation creates version n+1. The history keeps both.
