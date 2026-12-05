@@ -69,6 +69,15 @@ describe("allocate (rules)", () => {
     expect(seatOf(r, b.id)).toMatchObject({ centreCode: "D7-A", outsidePreference: true });
     expect(r.unallocated).toEqual([c.id]);
   });
+
+  it("falls back to the district nearest their first preference (by district number; ties go to the lower number)", () => {
+    const centres = [C("D4-A", 4, 1), C("D9-A", 9, 1), C("D11-A", 11, 1), C("D20-A", 20, 1)];
+    const a = A([10, 30, 29]); // no centres in 10, 30, 29 → 9 and 11 are both 1 away → 9
+    const b = A([10, 30, 29]); // 9 taken → 11
+    const c = A([10, 30, 29]); // → 4 (6 away) before 20 (10 away)
+    const r = allocate(centres, [a, b, c], 1);
+    expect([a, b, c].map((x) => seatOf(r, x.id)?.centreCode)).toEqual(["D9-A", "D11-A", "D4-A"]);
+  });
 });
 
 describe("allocate (properties: invariants 2 and 3)", () => {

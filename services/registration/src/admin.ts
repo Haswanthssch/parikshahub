@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 
 import { z } from "zod";
 import { assertCentreChangeAllowed, checkRun, seatOf } from "./allocation/store.js";
-import { allocationRuns, applications, centres } from "./schema.js";
+import { allocationRuns, applications, centres, unallocated } from "./schema.js";
 
 const CentreIn = z.object({
   code: z.string().min(1).max(40),
@@ -82,6 +82,13 @@ export function adminRoutes(app: Express, db: Db, clock: Clock) {
       return run!.id;
     });
     res.status(202).json({ runId });
+  });
+
+  // Manual-action list: everyone this run could not seat, with the reason.
+  app.get("/admin/allocation/runs/:id/unallocated", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    res.json({ runId: id, unallocated: await db.select({ applicantId: unallocated.applicantId, reason: unallocated.reason }).from(unallocated)
+      .where(eq(unallocated.runId, id)).orderBy(unallocated.applicantId) });
   });
 
   app.get("/admin/allocation/runs/:id", async (req, res) => {

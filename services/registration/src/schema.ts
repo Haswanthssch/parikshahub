@@ -69,6 +69,13 @@ export const allocationRuns = pgTable(
 );
 
 /** Exactly one seat per applicant per run (primary key). */
+/** Applicants a run could not seat anywhere: flagged for manual action, never silently dropped. */
+export const unallocated = pgTable("unallocated", {
+  runId: uuid("run_id").notNull(),
+  applicantId: uuid("applicant_id").notNull(),
+  reason: text("reason").notNull(),
+}, (t) => [primaryKey({ columns: [t.runId, t.applicantId] })]);
+
 export const allocations = pgTable(
   "allocations",
   {

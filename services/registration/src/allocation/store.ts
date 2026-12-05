@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendOutbox, makeEvent, type Clock, type Db, type Logger, type Tx } from "@ph/shared";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { allocationRuns, allocations, applications, centres, seatUsage } from "../schema.js";
+import { allocationRuns, allocations, applications, centres, seatUsage, unallocated } from "../schema.js";
 import { allocate, type Applicant, type Centre } from "./allocate.js";
 
 export const SHIFTS = 3;
@@ -70,6 +70,14 @@ export async function executeRun(d: { db: Db; clock: Clock; log: Logger }, runId
     }
     for (let i = 0; i < result.seats.length; i += CHUNK) {
       await tx.insert(allocations).values(result.seats.slice(i, i + CHUNK).map((s) => ({ runId, ...s })));
+    }
+    const byId = new Map(input.applicants.map((a) => [a.id, a]));
+    const why = (id: string) => {
+      const a = byId.get(id)!;
+      return a.needsScribe ? "no ground-floor seat with a scribe slot left in any district" : a.needsGroundFloor ? "no ground-floor seat left in any district" : "no general seat left in any district";
+    };
+    for (let i = 0; i < result.unallocated.length; i += CHUNK) {
+      await tx.insert(unallocated).values(result.unallocated.slice(i, i + CHUNK).map((applicantId) => ({ runId, applicantId, reason: why(applicantId) })));
     }
     const usageRows = [...usage.values()].map((u) => {
       const c = cap.get(u.centreCode)!;

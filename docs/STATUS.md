@@ -9,16 +9,16 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 | C1 | Payment + gateway simulator | S1, I1 | Critical | done |
 | C2 | Allocation worker + property test | S2, I2, I3 | Critical | done |
 | C3 | Admit cards + object store + QR | S4, S5, S6, I8 | Critical | done |
-| C4 | Scan ingestion + hub simulator | S7, I4 | Critical | todo |
-| C5 | Answer keys, scoring, normalisation, rescore | S10, S11, I5 | Critical | todo |
-| C6 | Seeded scenario runner + invariant checker | all | Critical | todo |
-| C7 | README, solution, openapi, events docs | — | Critical | todo |
+| C4 | Scan ingestion + hub simulator | S7, I4 | Critical | done |
+| C5 | Answer keys, scoring, normalisation, rescore | S10, S11, I5 | Critical | done |
+| C6 | Seeded scenario runner + invariant checker | all | Critical | done |
+| C7 | README, solution, openapi, events docs | — | Critical | solution.md done (D1); rest in D2 |
 | H1 | Results read model + publication minute | S12, I6 | High | todo |
 | H2 | Notifications + SMS/WhatsApp simulators | S13, I9 | High | todo |
 | H3 | Objections + refunds | S9, I1 | High | todo |
-| H4 | Corrupt sheet → DLQ + alert | S16 | High | todo |
+| H4 | Corrupt sheet → DLQ + alert | S16 | High | done (alert row) |
 | H5 | Centre cancellation | S3 | High | todo |
-| H6 | Deployment, k6 load test, operations doc, role UI | — | High | todo |
+| H6 | ~~Deployment~~ (dropped by Algohire), local k6 load test, operations doc, role UI | — | High | todo |
 | A* | Revisions + departments (S14), attendance (S15), merit rebuild (S18), review queue (S8), versioning (S17), trace view | — | Additional | todo |
 
 ## Done
@@ -95,6 +95,12 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - `all --seed 7`: every scenario passed and every built invariant held
   - tests now use scratch DBs, so they no longer pollute the live service databases
 
+- Clarifications (2026-12-05, Algohire's answers):
+  - unseatable applicants go to the district nearest their first preference, else the run's `unallocated` list with a reason (`GET /admin/allocation/runs/:id/unallocated`)
+  - the checker now proves exactly that nobody is dropped
+  - ADR 0005 #7–10 record the shift split, fallback, WhatsApp rate and start time
+- D1 `docs/solution.md` written: minimum level complete.
+
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.
 - Local S3 gateway is anonymous; deployment must configure identities.
@@ -107,7 +113,6 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 - No test forces the 'centres changed mid-run' recompute path (only the PUT guard is tested).
 - Fee waiver is self-declared (`feeWaiver: true` settles without payment). The brief does not say how a waiver is verified. Accepted gap: a real system would hold it as pending until a document is checked.
 - APIs bind fixed host ports, so scale them behind a load balancer (Caddy on the VM). Workers scale with `--scale`.
-- A new allocation run re-seats everyone (latest completed run wins). Admit cards (C3) will freeze a run as the issued one.
 - `run-attempts.test.ts` commits a real run in the live registration DB (it becomes the latest run). Harmless for the suite; the scenario runner will use its own data.
 - No periodic cross-service check that every paid fee is `fee_settled` in registration. DLQ plus redrive cover lost messages today.
 - The refund sweeper re-publishes with a fresh trace id (applySignal keeps the original).

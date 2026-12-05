@@ -71,3 +71,18 @@
 - *Why per-shift keys?* Each shift sits a different paper. The brief's story (a revised key applied to two shifts but not the third) is why normalisation records the exact key version per shift it used.
 - *Two chunks finish at once: two normalisations?* No. Normalisation takes an advisory lock and compares an input hash. The second sees the same inputs and returns the existing version.
 - *A sheet is rescanned after normalisation.* New `sheetVersion` → scored → a manual or next automatic normalisation creates version n+1. The history keeps both.
+
+## Later fix: no normalisation of half-arrived sheets
+- **Found by a clean-suite run:** a key published for a shift with no sheets yet triggered an automatic normalisation. When the other shifts' sheets were already scored and no review was open yet, this made a v1 from partial data.
+- **Rule now:** key and re-score triggers only **refresh** an existing normalisation. The first version comes from the last resolved review or an explicit `POST /admin/normalisations`.
+- **Test:** `review-findings.test.ts` ("automatic normalisation only refreshes an existing one").
+
+## Later fix: a rescan lost to a race (found by the invariant checker)
+- **Symptom:** after a full suite, the checker reported one sheet "lost": scan held v2 (a rescan), scoring held v1 (corrupt).
+- **Cause:** v1 and v2 of a *new* sheet were consumed at the same time.
+  1. Both read "no row" (`select … for update` locks nothing when there is no row).
+  2. v2 inserted.
+  3. v1's `on conflict do update` then overwrote it.
+- **Fix:** the upsert only overwrites an older version (`setWhere sheet_version < excluded.sheet_version`). The loser returns no row and does nothing else.
+- **Test:** 20 concurrent v1/v2 pairs. Before the fix, 16 of 20 were lost; after it, none.
+- **Lesson:** "check, then write" needs a row to lock. For a row that may not exist yet, put the condition in the write itself.

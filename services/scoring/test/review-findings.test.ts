@@ -44,6 +44,28 @@ describe("C5 review findings", () => {
     expect(await normVersions()).toEqual([1]); // the last review resolved: normalised without anyone asking
   });
 
+  it("I4: two versions of a new sheet arriving at once: the newer always wins (no lost rescan)", async () => {
+    const { exam, d, sheet } = setup();
+    const marks = Array.from({ length: 10 }, () => "A");
+    await publishKey(d, exam, 1, key("A"), "provisional");
+    for (let i = 0; i < 20; i++) {
+      const v1 = sheet(100 + i, 1, marks), v2 = sheet(100 + i, 2, ["B", ...marks.slice(1)]);
+      await Promise.all([onSheetReceived(d, v2), onSheetReceived(d, v1)]);
+    }
+    const { rows } = await pool.query(`select count(*)::int n from sheets where exam = $1 and sheet_version <> 2`, [exam]);
+    expect(rows[0].n).toBe(0);
+  });
+
+  it("automatic normalisation only refreshes an existing one: a key for an empty shift never normalises half-arrived sheets", async () => {
+    const { exam, d, sheet, normVersions } = setup();
+    const marks = Array.from({ length: 10 }, () => "A");
+    await publishKey(d, exam, 1, key("A"), "provisional");
+    for (let i = 0; i < 3; i++) await onSheetReceived(d, sheet(i, 1, marks)); // shift 1 scored; more sheets still on the way
+    const k2 = await publishKey(d, exam, 2, key("B"), "provisional");
+    await onKeyPublished(d, exam, 2, k2.version); // shift 2 has no sheets yet
+    expect(await normVersions()).toEqual([]);
+  });
+
   it("I4: the trace explains a sheet replacement and a key change separately", async () => {
     const { exam, d, sheet, chunks } = setup();
     const marks = Array.from({ length: 10 }, () => "A");

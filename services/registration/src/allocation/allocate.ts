@@ -25,7 +25,9 @@ const byString = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
  * 2. Within a pass: by application time, then application id (a total order, so input order never matters).
  * 3. Each candidate takes their first preference district that has a suitable seat; inside a district
  *    the lowest centre code and lowest shift with space. General candidates use general seats first.
- * 4. No seat in any preference: the lowest-numbered district with space (flagged). None at all: unallocated.
+ * 4. No seat in any preference: the district nearest the first preference with space, by district
+ *    number, ties to the lower number (flagged outsidePreference). None at all: unallocated, recorded
+ *    per applicant for manual action (Algohire, 5 Dec: move nearby or flag; never silently drop).
  *
  * Capacity only ever decreases, so "the first slot that fits" never moves backwards: one cursor per
  * (district, need) makes the whole run O(applicants + slots).
@@ -80,7 +82,9 @@ export function allocate(centres: Centre[], applicants: Applicant[], shifts = 3)
       let outsidePreference = false;
       for (const d of a.prefs) if ((got = take(d, need))) break;
       if (!got) {
-        for (const d of districts) if ((got = take(d, need))) { outsidePreference = true; break; }
+        const home = a.prefs[0] ?? 0;
+        const nearby = [...districts].sort((x, y) => Math.abs(x - home) - Math.abs(y - home) || x - y);
+        for (const d of nearby) if ((got = take(d, need))) { outsidePreference = true; break; }
       }
       if (got) seats.push({ applicantId: a.id, centreCode: got.slot.centreCode, shift: got.slot.shift, seatType: got.seatType, outsidePreference });
       else unallocated.push(a.id);

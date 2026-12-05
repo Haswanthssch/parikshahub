@@ -57,7 +57,11 @@ export async function onSheetReceived(d: Deps, p: SheetReceived) {
       objectKey: p.objectKey, status, machineMarks: read?.marks ?? null, marks: status === "read" ? read!.marks : null,
       reviewer: null, updatedAt: d.clock.now(),
     } as const;
-    await tx.insert(sheets).values(row).onConflictDoUpdate({ target: sheets.sheetId, set: row });
+    // Two versions of a new sheet can both see no row above; only a newer version may overwrite.
+    const won = await tx.insert(sheets).values(row)
+      .onConflictDoUpdate({ target: sheets.sheetId, set: row, setWhere: sql`${sheets.sheetVersion} < excluded.sheet_version` })
+      .returning({ v: sheets.sheetVersion });
+    if (!won.length) return;
     if (problem) {
       await tx.insert(alerts).values({ exam: p.exam, sheetId: p.sheetId, sheetVersion: p.sheetVersion, kind: "corrupt-sheet", detail: problem, createdAt: d.clock.now() })
         .onConflictDoNothing();
@@ -128,7 +132,7 @@ export async function onKeyPublished(d: Deps, exam: string, shift: number, keyVe
     if (jobs.length) await appendOutbox(tx, jobs);
     return true;
   });
-  if (created && ids.length === 0) await maybeNormalise(d, exam);
+  if (created && ids.length === 0) await maybeNormalise(d, exam, { refreshOnly: true });
 }
 
 /** Score one chunk against one key version. Idempotent per (sheet version, key version), so a crash is just a redelivery. */
@@ -149,12 +153,17 @@ export async function rescoreChunk(d: Deps, exam: string, shift: number, keyVers
     .where(and(eq(rescores.exam, exam), eq(rescores.shift, shift), eq(rescores.keyVersion, keyVersion)));
   const { rows: [c] } = await d.db.execute<{ n: number }>(sql`
     select count(*)::int as n from rescore_chunks where exam = ${exam} and shift = ${shift} and key_version = ${keyVersion}`);
-  if (r && c!.n >= r.chunks) await maybeNormalise(d, exam, { retryIfBusy: true });
+  if (r && c!.n >= r.chunks) await maybeNormalise(d, exam, { retryIfBusy: true, refreshOnly: true });
   return made;
 }
 
-/** Normalise automatically once nothing is pending; "not yet" is a normal outcome here. */
-export async function maybeNormalise(d: Deps, exam: string, o: { retryIfBusy?: boolean } = {}) {
+/**
+ * Normalise automatically once nothing is pending; "not yet" is a normal outcome here.
+ * refreshOnly: key and re-score triggers only refresh an existing normalisation. The first one comes from the
+ * last resolved review or an explicit request, so sheets still arriving are never normalised as v1.
+ */
+export async function maybeNormalise(d: Deps, exam: string, o: { retryIfBusy?: boolean; refreshOnly?: boolean } = {}) {
+  if (o.refreshOnly && !(await d.db.select({ v: normalisations.version }).from(normalisations).where(eq(normalisations.exam, exam)).limit(1)).length) return;
   try {
     // Busy usually means a run that started a moment ago and may not see our change: wait it out briefly.
     let r;

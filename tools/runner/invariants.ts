@@ -42,11 +42,13 @@ async function i2(): Promise<Check> {
     group by 1, 2, 3, u.capacity having count(*) > u.capacity`);
   const noSnapshot = await one<{ n: number }>("registration", `select count(*)::int n from (select distinct a.run_id, a.centre_code, a.shift from allocations a
     where not exists (select 1 from seat_usage u where u.run_id = a.run_id and u.centre_code = a.centre_code and u.shift = a.shift)) x`);
-  // Ground-floor seats and scribe slots: centres' current limits (no per-run snapshot of these).
+  // Ground-floor seats and scribe slots: against the same run snapshot.
   const sub = await rows("registration", `
-    select a.run_id, a.centre_code, a.shift from allocations a join centres c on c.code = a.centre_code join applications p on p.id = a.applicant_id
-    group by 1, 2, 3, c.ground_seats_per_shift, c.scribe_slots_per_shift
-    having count(*) filter (where a.seat_type = 'ground') > c.ground_seats_per_shift or count(*) filter (where p.needs_scribe) > c.scribe_slots_per_shift`);
+    select a.run_id, a.centre_code, a.shift from allocations a
+    join seat_usage u on u.run_id = a.run_id and u.centre_code = a.centre_code and u.shift = a.shift
+    join applications p on p.id = a.applicant_id
+    group by 1, 2, 3, u.ground_capacity, u.scribe_capacity
+    having count(*) filter (where a.seat_type = 'ground') > u.ground_capacity or count(*) filter (where p.needs_scribe) > u.scribe_capacity`);
   const access = await one<{ n: number }>("registration", `
     select count(*)::int n from allocations a join applications p on p.id = a.applicant_id
     where (p.needs_ground_floor or p.needs_scribe) and a.seat_type <> 'ground'`);
@@ -68,11 +70,13 @@ async function i3(): Promise<Check> {
   if (latest) {
     const seats = (await one<{ n: number }>("registration", `select count(*)::int n from allocations where run_id = $1`, [latest.id])).n;
     const unsettled = (await one<{ n: number }>("registration", `select count(*)::int n from allocations a join applications p on p.id = a.applicant_id where a.run_id = $1 and not p.fee_settled`, [latest.id])).n;
-    // Everyone settled before the run was requested is in its input: seated, or one of its counted unallocated.
-    const left = latest.seq == null ? null : (await one<{ n: number }>("registration", `select count(*)::int n from applications p
-      where p.fee_settled and p.fee_settled_seq <= $2 and not exists (select 1 from allocations a where a.run_id = $1 and a.applicant_id = p.id)`, [latest.id, latest.seq])).n;
-    ok = ok && seats === latest.allocated && unsettled === 0 && (left == null || left <= latest.unallocated);
-    detail = `latest run: ${seats} seats (recorded ${latest.allocated}), ${unsettled} seated without a settled fee, ${left ?? "?"} settled-before-request applicants without a seat vs ${latest.unallocated} counted unallocated`;
+    // Everyone settled before the run was requested is in its input: seated, or on its unallocated list (never dropped).
+    const listed = (await one<{ n: number }>("registration", `select count(*)::int n from unallocated where run_id = $1`, [latest.id])).n;
+    const dropped = latest.seq == null ? null : (await one<{ n: number }>("registration", `select count(*)::int n from applications p
+      where p.fee_settled and p.fee_settled_seq <= $2 and not exists (select 1 from allocations a where a.run_id = $1 and a.applicant_id = p.id)
+        and not exists (select 1 from unallocated u where u.run_id = $1 and u.applicant_id = p.id)`, [latest.id, latest.seq])).n;
+    ok = ok && seats === latest.allocated && listed === latest.unallocated && unsettled === 0 && (dropped == null || dropped === 0);
+    detail = `latest run: ${seats} seated (recorded ${latest.allocated}), ${listed} listed unallocated (recorded ${latest.unallocated}), ${unsettled} seated without a settled fee, ${dropped ?? "?"} settled before the request but neither seated nor listed`;
   }
   return { invariant: "3 one seat each; rerun identical", status: ok ? "PASS" : "FAIL",
     detail: `${dup.n} applicants with >1 seat in a run; ${diverged.length} inputs with differing outputs; ${detail}` };
