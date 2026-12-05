@@ -57,7 +57,11 @@ export async function onSheetReceived(d: Deps, p: SheetReceived) {
       objectKey: p.objectKey, status, machineMarks: read?.marks ?? null, marks: status === "read" ? read!.marks : null,
       reviewer: null, updatedAt: d.clock.now(),
     } as const;
-    await tx.insert(sheets).values(row).onConflictDoUpdate({ target: sheets.sheetId, set: row });
+    // Two versions of a new sheet can both see no row above; only a newer version may overwrite.
+    const won = await tx.insert(sheets).values(row)
+      .onConflictDoUpdate({ target: sheets.sheetId, set: row, setWhere: sql`${sheets.sheetVersion} < excluded.sheet_version` })
+      .returning({ v: sheets.sheetVersion });
+    if (!won.length) return;
     if (problem) {
       await tx.insert(alerts).values({ exam: p.exam, sheetId: p.sheetId, sheetVersion: p.sheetVersion, kind: "corrupt-sheet", detail: problem, createdAt: d.clock.now() })
         .onConflictDoNothing();
