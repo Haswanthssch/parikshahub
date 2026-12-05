@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { appendOutbox, bootService, HttpError, makeEvent } from "@ph/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { adminRoutes } from "./admin.js";
 import { startConsumers } from "./consumers.js";
 import { applications } from "./schema.js";
 
@@ -14,6 +15,7 @@ const svc = await bootService({
 const { app, db, clock, broker } = svc;
 
 await startConsumers(broker, db);
+adminRoutes(app, db, clock);
 
 const NewApplication = z.object({
   fullName: z.string().trim().min(1).max(200),

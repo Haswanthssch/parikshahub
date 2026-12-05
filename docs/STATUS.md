@@ -7,7 +7,7 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 |---|---|---|---|---|
 | C0 | Foundation: compose, outbox, inbox, broker retry/DLQ, trace, clock, skeleton | arch | Critical | done |
 | C1 | Payment + gateway simulator | S1, I1 | Critical | done |
-| C2 | Allocation worker + property test | S2, I2, I3 | Critical | todo |
+| C2 | Allocation worker + property test | S2, I2, I3 | Critical | done |
 | C3 | Admit cards + object store + QR | S4, S5, S6, I8 | Critical | todo |
 | C4 | Scan ingestion + hub simulator | S7, I4 | Critical | todo |
 | C5 | Answer keys, scoring, normalisation, rescore | S10, S11, I5 | Critical | todo |
@@ -39,9 +39,30 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - Clean-state container suite: 61/61.
 - Manual (2026-12-05): killed payment-reconciler, dropped the callback, the candidate paid. The fee stayed unconfirmed while the reconciler was down and became paid within 8 s of restarting it.
 
+- C2 (2026-12-05):
+  - pure deterministic `allocate()`: 9 lakh in 1.2 s in memory; property tests for invariants 2–3, accessibility and shuffle invariance
+  - allocation worker with one-transaction runs and DB CHECKs on seat usage
+  - admin seeding and the `tools/seed.ts` generator
+  - Clean container suite 79/79.
+- Manual (2026-12-05), 203,012 applicants:
+  - worker killed 3 s into a run → 0 rows; after restart, completed with 0 overfill, 0 accessibility violations, 0 duplicates (compute 3.8 s, total 13.5 s)
+  - a rerun gave the identical outputHash
+  - seeding through the real pipeline took ~400 applicants/s end to end
+
+- C2 review fixes:
+  - centre changes guarded against the current allocation (409)
+  - worker re-reads centres under a share lock before committing
+  - runs ordered by `completion_seq`
+  - attempts counted in the database, with `failed` after 3
+  - Clean container suite 82/82.
+
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.
 - Local S3 gateway is anonymous; deployment must configure identities.
 - Deferred minors from review: ordering across parallel relays is not guaranteed (consumers must tolerate reordering); clock offset reaches other services up to 1 s late, bad Redis value would crash `now()`; outbox/inbox timestamps use DB `now()` not the settable clock; malformed-JSON 400 lacks trace id (json parser runs before trace middleware); consumer channels lack explicit error listener; migration lock key depends on path; idempotency concurrency not tested with parallel requests; retry tiers top out at 2 min.
 - Gateway simulator state is in memory: restarting the simulators container loses the charge ledger (test oracle only).
 - Reconciler uses demo timings in compose (STALE_AFTER_MS=2000); production value 30000.
+- Admin endpoints (`/admin/*`) are unauthenticated until the auth chunk.
+- End-to-end event pipeline ~400 msgs/s locally (relay publishes one confirm at a time); batching confirms is a known optimisation.
+- Allocation worker memory at full 9 lakh not yet measured end to end (pure function measured at 900k: 1.2 s). Heap is now logged per run (`heapMb`). Planned to measure after relay batching makes a 9 lakh seed practical.
+- No test forces the 'centres changed mid-run' recompute path (only the PUT guard is tested).

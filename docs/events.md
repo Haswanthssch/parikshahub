@@ -56,6 +56,16 @@ Delivery rules:
 - **Payload:** `{ refundId: uuid, attemptId: uuid, amountPaise: int }`
 - **Consumers:** none yet (notifications later).
 
+### `allocation.run-requested.v1`
+- **Producer:** registration (`POST /admin/allocation/runs`).
+- **Payload:** `{ runId: uuid }`
+- **Consumers:** `registration.allocation-worker` (allocation worker, prefetch 1, handler timeout 15 min). Computes and commits the whole run in one transaction; a duplicate delivery of a completed run is a no-op.
+
+### `allocation.completed.v1`
+- **Producer:** allocation worker, in the same transaction as the seats.
+- **Payload:** `{ runId, inputHash, outputHash, allocated, unallocated, outsidePreference }`
+- **Consumers:** none yet (admit card generation, C3).
+
 ## Webhooks received
 ### Gateway callback `POST /gateway/callback` (payment)
 - Body: `{ attemptId, gatewayTxnId, status: success|failed|pending, amountPaise }`

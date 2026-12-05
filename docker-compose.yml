@@ -84,6 +84,13 @@ services:
       timeout: 3s
       retries: 30
 
+  allocation-worker:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/registration/src/allocation/worker.ts"]
+    environment: { <<: *node-env, PORT: "4021", NODE_OPTIONS: "--max-old-space-size=1536" }
+    mem_limit: 2g
+    healthcheck: *http-health
+
   payment-api:
     <<: *node
     command: ["node", "--import", "tsx", "services/payment/src/main.ts"]
