@@ -91,6 +91,19 @@ services:
     ports: ["4002:4002"]
     healthcheck: *http-health
 
+  payment-reconciler:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/payment/src/reconciler.ts"]
+    # Demo timings: production would use STALE_AFTER_MS=30000.
+    environment: { <<: *node-env, PORT: "4012", STALE_AFTER_MS: "2000", RECONCILE_INTERVAL_MS: "1000" }
+    healthcheck: *http-health
+
+  payment-refund-worker:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/payment/src/refund-worker.ts"]
+    environment: { <<: *node-env, PORT: "4013" }
+    healthcheck: *http-health
+
   # Payment gateway (and later SMS, WhatsApp, hub, department) simulators with fault switches.
   simulators:
     <<: *node

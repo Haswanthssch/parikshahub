@@ -1,25 +1,14 @@
-import { fileURLToPath } from "node:url";
-import { bootService, verifySignature } from "@ph/shared";
+import { verifySignature } from "@ph/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { startConsumers } from "./consumers.js";
-import { createGatewayClient } from "./gateway-client.js";
-import { applySignal, startPayment, type Deps } from "./payments.js";
-import { feeAccounts, paymentAttempts } from "./schema.js";
+import { bootPayment } from "./deps.js";
+import { applySignal, startPayment } from "./payments.js";
+import { feeAccounts, paymentAttempts, refunds } from "./schema.js";
 
-const svc = await bootService({
-  name: "payment",
-  database: "payment",
-  migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)),
-  port: Number(process.env.PORT ?? 4002),
-});
+const { svc, deps } = await bootPayment("payment", 4002);
 const { app, db, broker, clock, log } = svc;
 const GATEWAY_SECRET = process.env.GATEWAY_SECRET ?? "dev-gateway-secret";
-const deps: Deps = {
-  db, clock, log,
-  gateway: createGatewayClient(process.env.GATEWAY_URL ?? "http://localhost:4100"),
-  callbackUrl: process.env.PAYMENT_CALLBACK_URL ?? "http://localhost:4002/gateway/callback",
-};
 
 await startConsumers(broker, db, clock);
 
@@ -43,9 +32,11 @@ app.post("/fees/:applicantId/pay", async (req, res) => {
 });
 
 app.get("/payments/attempts/:attemptId", async (req, res) => {
-  const [row] = await db.select().from(paymentAttempts).where(eq(paymentAttempts.id, uuidParam(req.params.attemptId)));
+  const id = uuidParam(req.params.attemptId);
+  const [row] = await db.select().from(paymentAttempts).where(eq(paymentAttempts.id, id));
   if (!row) return void res.status(404).json({ error: "not found" });
-  res.json(row);
+  const [refund] = await db.select().from(refunds).where(eq(refunds.attemptId, id));
+  res.json({ ...row, refund: refund ?? null });
 });
 
 const Callback = z.object({
