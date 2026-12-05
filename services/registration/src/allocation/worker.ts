@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { bootService, PoisonMessageError } from "@ph/shared";
 import { z } from "zod";
-import { executeRun } from "./store.js";
+import { handleRunRequest } from "./store.js";
 
 /**
  * Allocation worker: computes a whole run and commits it atomically. If it is killed mid-run the
@@ -19,7 +19,7 @@ const Payload = z.object({ runId: z.uuid() });
 await svc.broker.consume("registration.allocation-worker", async (e) => {
   const p = Payload.safeParse(e.payload);
   if (!p.success) throw new PoisonMessageError(`bad allocation.run-requested.v1 payload: ${p.error.message}`);
-  await executeRun(svc, p.data.runId, e.eventId);
+  await handleRunRequest(svc, p.data.runId, e.eventId);
 }, { prefetch: 1, handlerTimeoutMs: 15 * 60_000 });
 
 svc.listen();

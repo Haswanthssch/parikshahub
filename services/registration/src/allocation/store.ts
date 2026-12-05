@@ -1,17 +1,24 @@
 import { createHash } from "node:crypto";
-import { appendOutbox, makeEvent, type Clock, type Db, type Logger } from "@ph/shared";
+import { appendOutbox, makeEvent, type Clock, type Db, type Logger, type Tx } from "@ph/shared";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { allocationRuns, allocations, applications, centres, seatUsage } from "../schema.js";
 import { allocate, type Applicant, type Centre } from "./allocate.js";
 
 export const SHIFTS = 3;
+export const MAX_RUN_ATTEMPTS = 3;
 const CHUNK = 5000;
+
+async function loadCentres(db: Db | Tx, lock = false): Promise<Centre[]> {
+  const q = db.select().from(centres).where(eq(centres.status, "active")).orderBy(centres.code);
+  const rows = lock ? await q.for("share") : await q;
+  return rows.map((c) => ({
+    code: c.code, district: c.district, seatsPerShift: c.seatsPerShift, groundSeatsPerShift: c.groundSeatsPerShift, scribeSlotsPerShift: c.scribeSlotsPerShift,
+  }));
+}
 
 /** Load exactly what allocation depends on, in a canonical order, plus a hash of it. */
 export async function loadInputs(db: Db) {
-  const cs: Centre[] = (await db.select().from(centres).where(eq(centres.status, "active")).orderBy(centres.code)).map((c) => ({
-    code: c.code, district: c.district, seatsPerShift: c.seatsPerShift, groundSeatsPerShift: c.groundSeatsPerShift, scribeSlotsPerShift: c.scribeSlotsPerShift,
-  }));
+  const cs = await loadCentres(db);
   const rows = await db.select({
     id: applications.id, appliedAt: applications.appliedAt, prefs: applications.districtPrefs,
     needsGroundFloor: applications.needsGroundFloor, needsScribe: applications.needsScribe,
@@ -40,14 +47,14 @@ export async function executeRun(d: { db: Db; clock: Clock; log: Logger }, runId
   const result = allocate(input.centres, input.applicants, SHIFTS);
   const computedMs = Date.now() - t0;
 
-  const needs = new Map(input.applicants.map((a) => [a.id, a]));
+  const scribes = new Set(input.applicants.filter((a) => a.needsScribe).map((a) => a.id));
   const usage = new Map<string, { centreCode: string; shift: number; used: number; groundUsed: number; scribeUsed: number }>();
   for (const s of result.seats) {
     const k = `${s.centreCode}|${s.shift}`;
     const u = usage.get(k) ?? { centreCode: s.centreCode, shift: s.shift, used: 0, groundUsed: 0, scribeUsed: 0 };
     u.used++;
     if (s.seatType === "ground") u.groundUsed++;
-    if (needs.get(s.applicantId)!.needsScribe) u.scribeUsed++;
+    if (scribes.has(s.applicantId)) u.scribeUsed++;
     usage.set(k, u);
   }
   const cap = new Map(input.centres.map((c) => [c.code, c]));
@@ -55,6 +62,12 @@ export async function executeRun(d: { db: Db; clock: Clock; log: Logger }, runId
   await d.db.transaction(async (tx) => {
     const [locked] = await tx.select({ status: allocationRuns.status }).from(allocationRuns).where(eq(allocationRuns.id, runId)).for("update");
     if (locked?.status === "completed") return;
+    // Centres may have changed while we computed. Re-read them under a share lock (which also blocks
+    // PUT /admin/centres until we commit); if anything differs, start over from the new data.
+    const now = await loadCentres(tx, true);
+    if (JSON.stringify(now) !== JSON.stringify(input.centres)) {
+      throw new Error("centres changed while the run was computing; recomputing from the new data");
+    }
     for (let i = 0; i < result.seats.length; i += CHUNK) {
       await tx.insert(allocations).values(result.seats.slice(i, i + CHUNK).map((s) => ({ runId, ...s })));
     }
@@ -69,14 +82,15 @@ export async function executeRun(d: { db: Db; clock: Clock; log: Logger }, runId
       outsidePreference: result.seats.filter((s) => s.outsidePreference).length,
     };
     await tx.update(allocationRuns).set({
-      status: "completed", inputHash: input.inputHash, outputHash: result.outputHash, completedAt: d.clock.now(), ...summary,
+      status: "completed", completionSeq: sql`nextval('allocation_completion_seq')`, inputHash: input.inputHash, outputHash: result.outputHash, completedAt: d.clock.now(), ...summary,
     }).where(eq(allocationRuns.id, runId));
     await appendOutbox(tx, makeEvent({
       type: "allocation.completed", version: 1, aggregateId: runId, producer: "registration", causationId,
       payload: { runId, inputHash: input.inputHash, outputHash: result.outputHash, ...summary },
     }, d.clock));
   });
-  d.log.info({ runId, computedMs, totalMs: Date.now() - t0, allocated: result.seats.length, unallocated: result.unallocated.length }, "allocation run completed");
+  const heapMb = Math.round(process.memoryUsage().heapUsed / 1e6);
+  d.log.info({ runId, computedMs, totalMs: Date.now() - t0, heapMb, allocated: result.seats.length, unallocated: result.unallocated.length }, "allocation run completed");
   return (await d.db.select().from(allocationRuns).where(eq(allocationRuns.id, runId)))[0]!;
 }
 
@@ -98,9 +112,9 @@ export async function checkRun(db: Db, runId: string) {
   };
 }
 
-export async function latestCompletedRunId(db: Db): Promise<string | undefined> {
+export async function latestCompletedRunId(db: Db | Tx): Promise<string | undefined> {
   const [r] = await db.select({ id: allocationRuns.id }).from(allocationRuns)
-    .where(eq(allocationRuns.status, "completed")).orderBy(desc(allocationRuns.completedAt)).limit(1);
+    .where(eq(allocationRuns.status, "completed")).orderBy(sql`${allocationRuns.completionSeq} desc nulls last`).limit(1);
   return r?.id;
 }
 
@@ -109,4 +123,59 @@ export async function seatOf(db: Db, applicantId: string) {
   if (!runId) return undefined;
   const [s] = await db.select().from(allocations).where(and(eq(allocations.runId, runId), eq(allocations.applicantId, applicantId)));
   return s;
+}
+
+/**
+ * Worker entry for one delivery of allocation.run-requested. The attempt is counted in its own
+ * committed transaction BEFORE any work, so even a crash (OOM, kill) uses up an attempt; after
+ * MAX_RUN_ATTEMPTS the run is marked failed with the reason instead of retrying forever.
+ */
+export async function handleRunRequest(d: { db: Db; clock: Clock; log: Logger }, runId: string, causationId: string | null) {
+  const [run] = await d.db.update(allocationRuns).set({ attempts: sql`${allocationRuns.attempts} + 1` })
+    .where(and(eq(allocationRuns.id, runId), eq(allocationRuns.status, "requested")))
+    .returning({ attempts: allocationRuns.attempts, error: allocationRuns.error });
+  if (!run) return; // already completed or failed (duplicate delivery), or unknown
+  if (run.attempts > MAX_RUN_ATTEMPTS) {
+    await d.db.update(allocationRuns).set({
+      status: "failed",
+      error: `gave up after ${MAX_RUN_ATTEMPTS} attempts; last error: ${run.error ?? "worker crashed (no error recorded)"}`,
+    }).where(eq(allocationRuns.id, runId));
+    d.log.error({ runId }, "allocation run failed permanently");
+    return;
+  }
+  try {
+    await executeRun(d, runId, causationId);
+  } catch (err) {
+    await d.db.update(allocationRuns).set({ error: String(err instanceof Error ? err.message : err).slice(0, 1000) }).where(eq(allocationRuns.id, runId));
+    throw err; // broker retries with back-off
+  }
+}
+
+/**
+ * Refuse centre changes that would undercut the current allocation: seats, ground seats or scribe
+ * slots below what is already used in any shift, or moving a centre that has seated candidates to
+ * another district. Must be called inside the transaction that applies the change.
+ */
+export async function assertCentreChangeAllowed(tx: Tx, incoming: Centre[]) {
+  const codes = incoming.map((c) => c.code);
+  await tx.select({ code: centres.code }).from(centres).where(sql`${centres.code} in ${codes}`).for("update");
+  const runId = await latestCompletedRunId(tx);
+  if (!runId) return;
+  const used = await tx.select({
+    code: seatUsage.centreCode,
+    used: sql<number>`max(${seatUsage.used})::int`,
+    ground: sql<number>`max(${seatUsage.groundUsed})::int`,
+    scribe: sql<number>`max(${seatUsage.scribeUsed})::int`,
+  }).from(seatUsage).where(and(eq(seatUsage.runId, runId), sql`${seatUsage.centreCode} in ${codes}`)).groupBy(seatUsage.centreCode);
+  const current = new Map((await tx.select({ code: centres.code, district: centres.district }).from(centres)
+    .where(sql`${centres.code} in ${codes}`)).map((c) => [c.code, c.district]));
+  const problems: string[] = [];
+  for (const u of used) {
+    const c = incoming.find((x) => x.code === u.code)!;
+    if (c.seatsPerShift < u.used) problems.push(`${c.code}: ${u.used} seated in a shift, cannot reduce seats to ${c.seatsPerShift}`);
+    if (c.groundSeatsPerShift < u.ground) problems.push(`${c.code}: ${u.ground} on ground floor, cannot reduce ground seats to ${c.groundSeatsPerShift}`);
+    if (c.scribeSlotsPerShift < u.scribe) problems.push(`${c.code}: ${u.scribe} with scribes, cannot reduce scribe slots to ${c.scribeSlotsPerShift}`);
+    if (u.used > 0 && current.get(c.code) !== undefined && current.get(c.code) !== c.district) problems.push(`${c.code}: has seated candidates, cannot move to district ${c.district}`);
+  }
+  if (problems.length) return problems;
 }

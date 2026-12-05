@@ -72,6 +72,6 @@ describe("C2 allocation (scenario 2)", () => {
   it("an applicant's seat comes from the latest completed run", async () => {
     const a = seeded[0]!;
     const seat = (await http("GET", `${REG}/applications/${a.id}/seat`)).json;
-    expect(seat).toMatchObject({ applicantId: a.id, centreCode: expect.stringMatching(/^E2E-|/), shift: expect.any(Number) });
+    expect(seat).toMatchObject({ applicantId: a.id, centreCode: expect.any(String), shift: expect.any(Number) });
   });
 });

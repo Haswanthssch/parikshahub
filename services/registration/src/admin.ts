@@ -2,7 +2,7 @@ import { appendOutbox, HttpError, makeEvent, type Clock, type Db, type Express }
 import { eq, sql } from "drizzle-orm";
 
 import { z } from "zod";
-import { checkRun, seatOf } from "./allocation/store.js";
+import { assertCentreChangeAllowed, checkRun, seatOf } from "./allocation/store.js";
 import { allocationRuns, applications, centres } from "./schema.js";
 
 const CentreIn = z.object({
@@ -28,12 +28,17 @@ const BulkApplicant = z.object({
 export function adminRoutes(app: Express, db: Db, clock: Clock) {
   app.put("/admin/centres", async (req, res) => {
     const list = z.object({ centres: z.array(CentreIn).min(1).max(2000) }).parse(req.body).centres;
-    await db.insert(centres).values(list).onConflictDoUpdate({
-      target: centres.code,
-      set: {
-        district: sql`excluded.district`, seatsPerShift: sql`excluded.seats_per_shift`,
-        groundSeatsPerShift: sql`excluded.ground_seats_per_shift`, scribeSlotsPerShift: sql`excluded.scribe_slots_per_shift`,
-      },
+    if (new Set(list.map((c) => c.code)).size !== list.length) throw new HttpError(400, "duplicate centre codes in request");
+    await db.transaction(async (tx) => {
+      const problems = await assertCentreChangeAllowed(tx, list);
+      if (problems) throw new HttpError(409, `change would undercut the current allocation: ${problems.slice(0, 5).join("; ")}`);
+      await tx.insert(centres).values(list).onConflictDoUpdate({
+        target: centres.code,
+        set: {
+          district: sql`excluded.district`, seatsPerShift: sql`excluded.seats_per_shift`,
+          groundSeatsPerShift: sql`excluded.ground_seats_per_shift`, scribeSlotsPerShift: sql`excluded.scribe_slots_per_shift`,
+        },
+      });
     });
     res.json({ upserted: list.length });
   });

@@ -49,6 +49,13 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - a rerun gave the identical outputHash
   - seeding through the real pipeline took ~400 applicants/s end to end
 
+- C2 review fixes:
+  - centre changes guarded against the current allocation (409)
+  - worker re-reads centres under a share lock before committing
+  - runs ordered by `completion_seq`
+  - attempts counted in the database, with `failed` after 3
+  - Clean container suite 82/82.
+
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.
 - Local S3 gateway is anonymous; deployment must configure identities.
@@ -57,3 +64,5 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 - Reconciler uses demo timings in compose (STALE_AFTER_MS=2000); production value 30000.
 - Admin endpoints (`/admin/*`) are unauthenticated until the auth chunk.
 - End-to-end event pipeline ~400 msgs/s locally (relay publishes one confirm at a time); batching confirms is a known optimisation.
+- Allocation worker memory at full 9 lakh not yet measured end to end (pure function measured at 900k: 1.2 s). Heap is now logged per run (`heapMb`). Planned to measure after relay batching makes a 9 lakh seed practical.
+- No test forces the 'centres changed mid-run' recompute path (only the PUT guard is tested).

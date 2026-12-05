@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, check, date, index, integer, pgTable, primaryKey, smallint, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, date, index, integer, pgSequence, pgTable, primaryKey, smallint, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 export { inbox, outbox } from "@ph/shared/tables";
 
@@ -34,6 +34,9 @@ export const centres = pgTable(
   ],
 );
 
+/** Completion order of runs. Independent of the (settable) clock, so "latest run" can never go backwards. */
+export const allocationCompletionSeq = pgSequence("allocation_completion_seq");
+
 /** One allocation computation. Rows are immutable once completed; the latest completed run is current. */
 export const allocationRuns = pgTable(
   "allocation_runs",
@@ -48,6 +51,9 @@ export const allocationRuns = pgTable(
     requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     error: text("error"),
+    /** Deliveries started. Counted before any work, so crash loops (e.g. OOM) also end. */
+    attempts: integer("attempts").notNull().default(0),
+    completionSeq: bigint("completion_seq", { mode: "number" }),
   },
   (t) => [check("run_status_valid", sql`${t.status} in ('requested', 'completed', 'failed')`)],
 );

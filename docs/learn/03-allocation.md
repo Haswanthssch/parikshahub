@@ -37,6 +37,14 @@ Seats only ever get used, never freed during a run. So "the first slot in this d
   - Compute 3.8 s, total 13.5 s.
   - A second run gave the identical `outputHash`.
 
+## 6. What review found (and why it matters)
+- **"The database checks it again" was only half true.** `seat_usage.capacity` was copied from the same centre rows the algorithm used, so the CHECK compared the run with itself. If an admin lowered a centre's seats *after* a run (or while it was computing), the current allocation would silently overfill it.
+- **Fixes:**
+  1. Inside the write transaction the worker re-reads the centres with `FOR SHARE`. If they changed while it was computing, it throws and recomputes. The share lock also makes a concurrent centre update wait.
+  2. `PUT /admin/centres` refuses (409) any change that would undercut the current allocation: fewer seats, ground seats or scribe slots than already used, or moving a centre with seated candidates to another district.
+- **"Latest run" by clock time was wrong.** Our clock is settable for testing, so a run completed while the clock was set into the future stayed "latest" forever. Runs are now ordered by a database sequence (`completion_seq`), which only ever increases.
+- **Runs that keep failing** used to stay `requested` forever, and an out-of-memory crash would retry endlessly (a crash never increments the retry header). Each delivery now counts an attempt in the database *before* any work. After 3 attempts the run is marked `failed`, with the last error.
+
 ## How we test it
 | Test | Proves |
 |---|---|
