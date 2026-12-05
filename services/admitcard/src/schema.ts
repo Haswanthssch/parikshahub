@@ -6,6 +6,8 @@ export { inbox, outbox } from "@ph/shared/tables";
 /** One release = admit cards for every seat of one (frozen) allocation run. */
 export const releases = pgTable("releases", {
   id: uuid("id").primaryKey().defaultRandom(),
+  /** Release order: a card from an older release never replaces one from a newer release. */
+  seq: integer("seq").generatedAlwaysAsIdentity(),
   runId: uuid("run_id").notNull().unique(),
   status: text("status").notNull(), // enqueuing | enqueued
   /** Last applicant id enqueued (pages are in id order), so a crashed enqueue resumes. */
@@ -31,6 +33,7 @@ export const admitCards = pgTable("admit_cards", {
   applicantId: uuid("applicant_id").notNull(),
   version: integer("version").notNull(),
   runId: uuid("run_id").notNull(),
+  releaseSeq: integer("release_seq").notNull(),
   centreCode: text("centre_code").notNull(),
   shift: integer("shift").notNull(),
   seatType: text("seat_type").notNull(),

@@ -1,0 +1,2 @@
+ALTER TABLE "admit_cards" ADD COLUMN "release_seq" integer NOT NULL;--> statement-breakpoint
+ALTER TABLE "releases" ADD COLUMN "seq" integer NOT NULL GENERATED ALWAYS AS IDENTITY (sequence name "releases_seq_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1);

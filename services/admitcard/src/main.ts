@@ -1,5 +1,5 @@
 import { appendOutbox, HttpError, makeEvent } from "@ph/shared";
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { bootAdmitcard } from "./deps.js";
 import { signToken, verifyToken } from "./render.js";
@@ -49,18 +49,22 @@ app.get("/admin/admit-cards/releases/:id", async (req, res) => {
 app.get("/admit-cards/:applicantId", async (req, res) => {
   const applicantId = z.uuid().parse(req.params.applicantId);
   const [card] = await db.select().from(admitCards).where(and(eq(admitCards.applicantId, applicantId), eq(admitCards.status, "valid")));
+  // The candidate's request in the newest release that includes them.
   const [request] = await db.select({ seq: cardRequests.seq, status: cardRequests.status, generated: releases.generated, total: releases.total })
     .from(cardRequests).innerJoin(releases, eq(releases.id, cardRequests.releaseId))
-    .where(eq(cardRequests.applicantId, applicantId)).limit(1);
+    .where(eq(cardRequests.applicantId, applicantId)).orderBy(desc(releases.seq)).limit(1);
   if (card && (!request || request.status === "ready")) {
-    return void res.json({ status: "ready", cardId: card.id, version: card.version, centreCode: card.centreCode, shift: card.shift,
+    return void res.json({ status: "ready", cardId: card.id, version: card.version, runId: card.runId, photoVersion: card.photoVersion,
+      centreCode: card.centreCode, shift: card.shift,
       downloadUrl: `/admit-cards/${applicantId}/pdf`, verifyUrl: `${deps.publicUrl}/verify/${signToken(deps.qrSecret, card.id)}` });
   }
   if (request) {
+    // Approximate: progress is counted per batch and workers run out of order.
     return void res.json({ status: "queued", aheadOfYou: Math.max(0, request.seq - request.generated - 1), total: request.total, generated: request.generated });
   }
-  const [anyRelease] = await db.select({ id: releases.id }).from(releases).limit(1);
-  res.json({ status: anyRelease ? "not_allocated" : "not_released" });
+  const [latest] = await db.select({ status: releases.status }).from(releases).orderBy(desc(releases.seq)).limit(1);
+  // While a release is still being enqueued, an applicant whose page is not reached yet is "preparing", not "not allocated".
+  res.json({ status: !latest ? "not_released" : latest.status === "enqueuing" ? "preparing" : "not_allocated" });
 });
 
 app.get("/admit-cards/:applicantId/pdf", async (req, res) => {

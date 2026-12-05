@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { appendOutbox, bootService, createObjectStore, express, HttpError, makeEvent } from "@ph/shared";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { adminRoutes } from "./admin.js";
 import { internalRoutes } from "./internal.js";
@@ -106,14 +107,16 @@ app.put("/applications/:id/photo", express.raw({ type: ["image/*", "application/
   const body = req.body as Buffer;
   const kind = Buffer.isBuffer(body) ? imageType(body) : undefined;
   if (!kind) throw new HttpError(415, "photo must be a JPEG or PNG image");
+  const [exists] = await db.select({ id: applications.id }).from(applications).where(eq(applications.id, id));
+  if (!exists) throw new HttpError(404, "no such application");
+  // Upload first to a unique key, outside any transaction (no DB connection held across S3).
+  // A failed commit leaves only an unreferenced object, never a row pointing at a missing one.
+  const photoKey = `photos/${id}/${randomUUID()}.${kind.ext}`;
+  await objects.put(photoKey, body, kind.type);
   const out = await db.transaction(async (tx) => {
-    const [row] = await tx.select({ v: applications.photoVersion }).from(applications).where(eq(applications.id, id)).for("update");
-    if (!row) throw new HttpError(404, "no such application");
-    const photoVersion = row.v + 1;
-    const photoKey = `photos/${id}/v${photoVersion}.${kind.ext}`;
-    // Uploaded under the row lock: a numbered key is written once, and a failed upload rolls nothing forward.
-    await objects.put(photoKey, body, kind.type);
-    await tx.update(applications).set({ photoVersion, photoKey }).where(eq(applications.id, id));
+    const [row] = await tx.update(applications).set({ photoVersion: sql`${applications.photoVersion} + 1`, photoKey })
+      .where(eq(applications.id, id)).returning({ photoVersion: applications.photoVersion });
+    const photoVersion = row!.photoVersion;
     await appendOutbox(tx, makeEvent({
       type: "candidate.photo-updated", version: 1, aggregateId: id, producer: "registration",
       payload: { applicantId: id, photoVersion, photoKey },

@@ -25,7 +25,7 @@ deps.beforeCommit = async () => {
 };
 
 const Release = z.object({ releaseId: z.uuid() });
-const Generate = z.object({ runId: z.uuid(), applicantIds: z.array(z.uuid()).min(1) });
+const Generate = z.object({ releaseId: z.uuid(), applicantIds: z.array(z.uuid()).min(1) });
 const Photo = z.object({ applicantId: z.uuid() });
 const parse = <T>(s: z.ZodType<T>, v: unknown, what: string) => {
   const p = s.safeParse(v);
@@ -39,7 +39,7 @@ await svc.broker.consume("admitcard.release", async (e) => {
 
 await svc.broker.consume("admitcard.generate", async (e) => {
   const p = parse(Generate, e.payload, "generate");
-  const made = await generateBatch(deps, p.runId, p.applicantIds);
+  const made = await generateBatch(deps, p.releaseId, p.applicantIds);
   svc.log.info({ applicants: p.applicantIds.length, made, priority: e.priority ?? 0 }, "admit card batch done");
 }, { prefetch: 1, handlerTimeoutMs: 10 * 60_000 });
 

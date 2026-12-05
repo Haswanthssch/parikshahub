@@ -1,7 +1,8 @@
 import type { Db, Express } from "@ph/shared";
 import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { allocations, applications } from "./schema.js";
+import { allocationRuns, allocations, applications } from "./schema.js";
+import { HttpError } from "@ph/shared";
 
 /**
  * Service-to-service endpoints (other services never read this database). Kept off the public
@@ -12,6 +13,10 @@ export function internalRoutes(app: Express, db: Db) {
   app.get("/internal/allocation/runs/:id/applicants", async (req, res) => {
     const runId = z.uuid().parse(req.params.id);
     const q = z.object({ after: z.uuid().optional(), limit: z.coerce.number().int().min(1).max(20_000).default(10_000) }).parse(req.query);
+    const [run] = await db.select({ status: allocationRuns.status }).from(allocationRuns).where(eq(allocationRuns.id, runId));
+    // Only a completed run has a seat list; anything else must not look like an empty one.
+    if (!run) throw new HttpError(404, "no such allocation run");
+    if (run.status !== "completed") throw new HttpError(409, `allocation run is ${run.status}`);
     const rows = await db.select({ id: allocations.applicantId }).from(allocations)
       .where(and(eq(allocations.runId, runId), q.after ? gt(allocations.applicantId, q.after) : undefined))
       .orderBy(asc(allocations.applicantId)).limit(q.limit);

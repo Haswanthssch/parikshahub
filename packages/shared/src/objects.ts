@@ -10,6 +10,8 @@ export interface ObjectStore {
 export async function createObjectStore(o: { endpoint?: string; bucket?: string } = {}): Promise<ObjectStore> {
   const bucket = o.bucket ?? process.env.S3_BUCKET ?? "parikshahub";
   const s3 = new S3Client({
+    // Fail instead of hanging forever when object storage is slow or down.
+    requestHandler: { requestTimeout: 15_000, connectionTimeout: 3_000 },
     endpoint: o.endpoint ?? process.env.S3_ENDPOINT ?? "http://localhost:8333",
     region: "us-east-1",
     forcePathStyle: true,
@@ -18,7 +20,10 @@ export async function createObjectStore(o: { endpoint?: string; bucket?: string 
   try {
     await s3.send(new HeadBucketCommand({ Bucket: bucket }));
   } catch {
-    try { await s3.send(new CreateBucketCommand({ Bucket: bucket })); } catch { /* created concurrently by another service */ }
+    try { await s3.send(new CreateBucketCommand({ Bucket: bucket })); } catch (err) {
+      // Usually "created concurrently by another service"; if storage is down, say so now rather than at first use.
+      console.error(JSON.stringify({ level: 40, msg: "object store bucket check failed", err: String(err) }));
+    }
   }
   return {
     async put(key, body, contentType) {

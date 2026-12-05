@@ -44,6 +44,16 @@
 - The database lookup catches replaced cards: a signature alone can't.
 - The public page shows only valid or invalid, the centre, the shift and a masked roll number. No name, photo or date of birth (invariant 10, ADR 0005).
 
+## 7. What review found (and the fixes)
+- **Critical: a stale chunk from an older release could replace a newer card.** The guard only compared photo versions.
+  - Fix: releases have a sequence number. A card from an older release never replaces one from a newer release. A card that was once replaced or revoked is never brought back.
+  - When a newer release finishes enqueuing, cards of candidates it no longer seats are **revoked** (invariant 8: "withdrawn shows invalid").
+- **Releasing a run that doesn't exist** used to finish as an empty release forever. Registration now answers 404 or 409, so the release keeps retrying, and finally lands in the DLQ where it can be redriven.
+- **Photo upload used to hold a DB connection across the S3 call.** Now the photo is uploaded first to a unique key; the transaction only bumps the version. S3 calls have timeouts.
+- **Registration leaving an applicant out of the admit data** used to leave a silent gap. Now the batch fails and retries, and if it keeps failing it lands in the DLQ.
+- **The test did not prove the queue jump.** Chunks are now 100 cards. The test asserts that the new-photo card is ready **while bulk chunks are still queued**.
+- **During enqueue,** candidates whose page isn't reached yet now see `preparing`, not "not allocated".
+
 ## Measured (laptop, 206,031 candidates)
 - **1 worker:** about 30 cards/s with one card at a time; about 60 cards/s with 8 cards at once (CPU-bound on PDF rendering).
 - **4 workers:** about 100 cards/s while the counter was updated per card (Postgres hot on one row); **about 200 cards/s** after batching it.
