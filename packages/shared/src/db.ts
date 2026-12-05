@@ -29,3 +29,23 @@ export async function migrateWithLock(db: Db, migrationsFolder: string): Promise
     await migrate(tx as unknown as Db, { migrationsFolder });
   });
 }
+
+/**
+ * A migrated scratch database for tests that call service code directly. They must never write to a
+ * running service's database: its outbox relay would publish their events to the real workers.
+ */
+export async function scratchDb(name: string, migrationsFolder: string, max = 10) {
+  const base = process.env.PG_URL_BASE ?? "postgres://ph:ph@localhost:5433";
+  const admin = createDb(`${base}/postgres`, 1);
+  try {
+    await admin.pool.query(`create database "${name}"`);
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code !== "42P04" && code !== "23505") throw err; // already exists (possibly created concurrently)
+  } finally {
+    await admin.pool.end();
+  }
+  const conn = createDb(`${base}/${name}`, max);
+  await migrateWithLock(conn.db, migrationsFolder);
+  return conn;
+}

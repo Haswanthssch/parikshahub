@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { createDb, createLogger, fixedClock } from "@ph/shared";
+import { fileURLToPath } from "node:url";
+import { createLogger, fixedClock, scratchDb } from "@ph/shared";
 import { eq } from "drizzle-orm";
 
 import { afterAll, describe, expect, it } from "vitest";
 import { handleRunRequest, MAX_RUN_ATTEMPTS } from "../src/allocation/store.js";
 import { allocationRuns } from "../src/schema.js";
 
-// Uses the registration database migrated by the running registration service.
-const { db, pool } = createDb(`${process.env.PG_URL_BASE ?? "postgres://ph:ph@localhost:5433"}/registration`);
+// A scratch copy of the registration schema: never the live registration DB (its workers would act on these rows).
+const { db, pool } = await scratchDb("registration_test", fileURLToPath(new URL("../drizzle", import.meta.url)));
 afterAll(() => pool.end());
 const deps = { db, clock: fixedClock(new Date("2027-01-01T00:00:00Z")), log: createLogger("test") };
 

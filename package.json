@@ -5,7 +5,9 @@
   "packageManager": "pnpm@10.0.0",
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p ."
+    "typecheck": "tsc --noEmit -p .",
+    "scenario": "node --import tsx tools/scenario.ts",
+    "load": "k6 run tools/load/results.js"
   },
   "devDependencies": {
     "@ph/shared": "workspace:^",

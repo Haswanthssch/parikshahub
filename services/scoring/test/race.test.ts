@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { createDb, createLogger, encodeSheet, fixedClock, type ObjectStore } from "@ph/shared";
+import { fileURLToPath } from "node:url";
+import { createDb, createLogger, scratchDb, encodeSheet, fixedClock, type ObjectStore } from "@ph/shared";
 import { describe, expect, it, afterAll } from "vitest";
 import { normaliseExam, onKeyPublished, onSheetReceived, pendingScores, publishKey, rescoreChunk } from "../src/scoring.js";
 
-// Uses the scoring database migrated by the running scoring service.
-const { db, pool } = createDb(`${process.env.PG_URL_BASE ?? "postgres://ph:ph@localhost:5433"}/scoring`, 20);
+// A scratch copy of the scoring schema: never the live scoring DB (its relay would publish these test events).
+const { db, pool } = await scratchDb("scoring_test", fileURLToPath(new URL("../drizzle", import.meta.url)), 20);
 // The publisher/enumerator gets its own pool, as the API and another worker would in production.
-const other = createDb(`${process.env.PG_URL_BASE ?? "postgres://ph:ph@localhost:5433"}/scoring`, 4);
+const other = createDb(`${process.env.PG_URL_BASE ?? "postgres://ph:ph@localhost:5433"}/scoring_test`, 4);
 afterAll(() => Promise.all([pool.end(), other.pool.end()]));
 const key = (c: string) => Array.from({ length: 10 }, () => ({ accept: [c] }));
 

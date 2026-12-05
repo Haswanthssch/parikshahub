@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createDb, fixedClock, type ObjectStore } from "@ph/shared";
+import { fileURLToPath } from "node:url";
+import { fixedClock, scratchDb, type ObjectStore } from "@ph/shared";
 import fc from "fast-check";
 import { afterAll, describe, expect, it } from "vitest";
 import { batchStatus, declareBatch, receiveSheet } from "../src/ingest.js";
 
-// Uses the scan database migrated by the running scan service.
-const { db, pool } = createDb(`${process.env.PG_URL_BASE ?? "postgres://ph:ph@localhost:5433"}/scan`, 12);
+// A scratch copy of the scan schema: never the live scan DB (its relay would publish these test events).
+const { db, pool } = await scratchDb("scan_test", fileURLToPath(new URL("../drizzle", import.meta.url)), 12);
 afterAll(() => pool.end());
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 

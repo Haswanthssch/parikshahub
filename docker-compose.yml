@@ -183,6 +183,25 @@ services:
       payment-api: { condition: service_healthy }
       simulators: { condition: service_healthy }
 
+  # docker compose run --rm runner <scenario|all|check> --seed N  -> scenario runner + invariant checker
+  runner:
+    <<: *node
+    profiles: ["tools"]
+    restart: "no"
+    user: root # needs the docker socket to kill and restart workers
+    entrypoint: ["node", "--import", "tsx", "tools/scenario.ts"]
+    command: ["help"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    environment:
+      <<: *node-env
+      REGISTRATION_URL: http://registration-api:4001
+      PAYMENT_URL: http://payment-api:4002
+      ADMITCARD_URL: http://admitcard-api:4003
+      SCORING_URL: http://scoring-api:4005
+      SIM_GATEWAY_URL: http://simulators:4100
+      SIM_HUB_URL: http://simulators:4101
+    depends_on: *node-deps
+
 volumes:
   pgdata:
   s3data:
