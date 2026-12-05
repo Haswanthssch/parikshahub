@@ -32,7 +32,7 @@ Simulators (one container, several ports): payment gateway, SMS vendor, WhatsApp
 5. Raw scoring never waits; normalising a shift waits for its manual-review queue to drain; publication waits for all shifts on the final key.
 6. Corrections are new numbered revisions with a reason and a per-candidate diff explanation; nothing is edited in place.
 7. Merit tie-break: normalised desc, wrong answers asc, DOB asc, applicationId asc (total order). Shift SD = 0 → all normalised to overall mean.
-8. Unplaceable in 3 preferences → deterministic placement in the lowest-numbered district with free seats, flagged.
+8. Unplaceable in 3 preferences → the district nearest the first preference with a suitable seat (by district number, ties to the lower), flagged; none anywhere → the run's `unallocated` list with a reason (ADR 0005 #8).
 9. Sheet "images" are simulator-generated files in MinIO with machine-readable bubble data; OCR is out of scope (declared simulator boundary).
 10. Department delivery: HMAC-SHA256 signed webhooks with per-department sequence numbers and day-long backoff, plus a pull feed `GET /feed?after=seq`.
 

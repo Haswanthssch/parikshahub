@@ -71,3 +71,8 @@
 - *Why per-shift keys?* Each shift sits a different paper. The brief's story (a revised key applied to two shifts but not the third) is why normalisation records the exact key version per shift it used.
 - *Two chunks finish at once: two normalisations?* No. Normalisation takes an advisory lock and compares an input hash. The second sees the same inputs and returns the existing version.
 - *A sheet is rescanned after normalisation.* New `sheetVersion` → scored → a manual or next automatic normalisation creates version n+1. The history keeps both.
+
+## Later fix: no normalisation of half-arrived sheets
+- **Found by a clean-suite run:** a key published for a shift with no sheets yet triggered an automatic normalisation. When the other shifts' sheets were already scored and no review was open yet, this made a v1 from partial data.
+- **Rule now:** key and re-score triggers only **refresh** an existing normalisation. The first version comes from the last resolved review or an explicit `POST /admin/normalisations`.
+- **Test:** `review-findings.test.ts` ("automatic normalisation only refreshes an existing one").
