@@ -238,3 +238,30 @@ export async function connectBroker(
     },
   };
 }
+
+/**
+ * Operator tool: moves every message in `<queue>.dlq` back to `<queue>` (after the cause is fixed),
+ * with the attempt counter reset. Each message is acked from the DLQ only after the broker
+ * confirmed the copy, so a crash mid-way can duplicate (consumers dedupe) but never lose.
+ */
+export async function redriveDlq(url: string, queue: string): Promise<number> {
+  const c = await connect(url, { clientProperties: { connection_name: "redrive" } });
+  try {
+    const ch = await c.createConfirmChannel();
+    let n = 0;
+    for (;;) {
+      const m = await ch.get(`${queue}.dlq`, { noAck: false });
+      if (!m) break;
+      const { "x-attempt": _a, "x-last-error": lastError, ...headers } = m.properties.headers ?? {};
+      await confirmedSend(ch, (cb) => ch.sendToQueue(queue, m.content, {
+        ...m.properties, persistent: true, headers: { ...headers, "x-redriven-after": lastError },
+      } as Parameters<typeof ch.sendToQueue>[2], cb));
+      ch.ack(m);
+      n++;
+    }
+    await ch.waitForConfirms();
+    return n;
+  } finally {
+    await c.close();
+  }
+}

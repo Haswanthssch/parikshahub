@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { connectBroker, createLogger, makeEvent } from "@ph/shared";
 import { describe, expect, it } from "vitest";
-import { applicationBody, eventually, http, mobile, REG } from "./helpers.js";
+import { createDb } from "@ph/shared";
+import { apply, applicationBody, eventually, GW, gwReset, http, mobile, PAY, REG } from "./helpers.js";
 
 const AMQP_URL = process.env.AMQP_URL ?? "amqp://ph:ph@localhost:5672";
 
@@ -41,4 +42,22 @@ describe("H0: one application per candidate", () => {
     const r = await http("POST", `${REG}/applications`, applicationBody({ mobile: "12345" }), { "idempotency-key": randomUUID() });
     expect(r.status).toBe(400);
   });
+});
+
+describe("H0: one trace id from application to payment", () => {
+  it("the fee.settled event of a paid fee carries the trace id of the original application, even though the gateway callback is a new request", async () => {
+    await gwReset();
+    const traceId = `trace-${randomUUID()}`;
+    const { json } = await apply({}, randomUUID(), traceId);
+    await eventually(async () => (await http("GET", `${PAY}/fees/${json.id}`)).status === 200, 8000, "fee account");
+    const attemptId = (await http("POST", `${PAY}/fees/${json.id}/pay`, {})).json.attemptId;
+    await http("POST", `${GW}/sim/pay/${attemptId}`, { outcome: "success" });
+    const { pool } = createDb(`${process.env.PG_URL_BASE ?? "postgres://ph:ph@localhost:5433"}/payment`, 1);
+    try {
+      const ev = await eventually(async () => (await pool.query<{ trace: string }>(
+        `select envelope->>'traceId' as trace from outbox
+         where routing_key = 'fee.settled.v1' and envelope->'payload'->>'applicantId' = $1`, [json.id])).rows[0], 10000, "fee.settled");
+      expect(ev.trace).toBe(traceId);
+    } finally { await pool.end(); }
+  }, 30_000);
 });

@@ -3,7 +3,7 @@ import { connect } from "amqplib";
 import { sql } from "drizzle-orm";
 import { pino } from "pino";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { connectBroker, EXCHANGE, type Broker } from "../src/broker.js";
+import { connectBroker, EXCHANGE, redriveDlq, type Broker } from "../src/broker.js";
 import { idempotent } from "../src/consumer.js";
 import { makeEvent, routingKey, type EventEnvelope } from "../src/envelope.js";
 import { activeTraceId, runWithTrace } from "../src/trace.js";
@@ -142,5 +142,26 @@ describe("broker", () => {
     }
     await c.close();
     expect(found).toBe(true);
+  });
+
+  const dlqDepth = async (queue: string) => {
+    const c = await connect(AMQP_URL);
+    const { messageCount } = await (await c.createChannel()).checkQueue(`${queue}.dlq`);
+    await c.close();
+    return messageCount;
+  };
+
+  it("redriveDlq moves dead-lettered messages back to the main queue with a fresh attempt count", async () => {
+    const { queue, ev } = await setup();
+    let fail = true;
+    const got: string[] = [];
+    await broker.consume(queue, async (e) => { if (fail) throw new Error("down"); got.push(e.eventId); }, { maxAttempts: 1 });
+    const e = ev();
+    await broker.publish(e);
+    await waitFor(async () => (await dlqDepth(queue)) === 1);
+    fail = false;
+    expect(await redriveDlq(AMQP_URL, queue)).toBe(1);
+    await waitFor(() => got.includes(e.eventId));
+    expect(await dlqDepth(queue)).toBe(0);
   });
 });
