@@ -89,8 +89,8 @@ Delivery rules:
 
 ### `sheet.received.v1`
 - **Producer:** scan (`PUT /hub/batches/:batchId/sheets/:sheetId`), in the same transaction as the sheet row. The image is already in S3 at `objectKey`.
-- **Payload:** `{ sheetId, batchId, hubId, shift, objectKey, sha256 }`
-- **Guarantee:** exactly one per physical sheet, however many times or in how many batches it is uploaded (sheet id primary key; property-tested under random duplicate, concurrent, tampered and crash sequences).
+- **Payload:** `{ sheetId, sheetVersion, batchId, hubId, shift, objectKey, sha256 }`. `sheetVersion` is 1 as uploaded, and n+1 after a staff replacement of a damaged image (`PUT /admin/scan/sheets/:id/replacement`, with an `x-reason` header and an audit row). Scoring uses the highest version.
+- **Guarantee:** exactly one per sheet version, however many times or in how many batches it is uploaded (sheet id primary key; property-tested under random duplicate, concurrent, tampered and crash sequences).
 - **Consumers:** scoring (C5).
 
 ## Unrouted events

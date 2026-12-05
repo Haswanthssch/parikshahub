@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { bootService, createObjectStore, express, HttpError } from "@ph/shared";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
-import { batchStatus, declareBatch, receiveSheet, type Deps } from "./ingest.js";
+import { batchStatus, declareBatch, receiveSheet, replaceSheet, type Deps } from "./ingest.js";
 
 /**
  * Scan ingestion: district hubs upload answer sheet images over poor networks. Resumable at sheet
@@ -13,13 +13,14 @@ const svc = await bootService({
   migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)),
 });
 const d: Deps = { db: svc.db, clock: svc.clock, objects: await createObjectStore() };
-const SheetId = z.string().regex(/^[\w.-]{1,120}$/);
+// 64 chars: a 5,000-sheet manifest stays well under the 1 MB JSON body limit.
+const SheetId = z.string().regex(/^[\w.-]{1,64}$/);
 
 svc.app.put("/hub/batches/:batchId", async (req, res) => {
   const batchId = SheetId.parse(req.params.batchId);
   const b = z.object({
     hubId: z.string().min(1).max(40), shift: z.number().int().min(1).max(3),
-    // 5,000 sheets per batch keeps a manifest under the 1 MB JSON limit; a hub sends a night as several batches.
+    // A hub sends a night as several batches of up to 5,000 sheets.
     sheets: z.array(z.object({ sheetId: SheetId, sha256: z.string().regex(/^[0-9a-f]{64}$/) })).min(1).max(5_000),
   }).parse(req.body);
   if (new Set(b.sheets.map((s) => s.sheetId)).size !== b.sheets.length) throw new HttpError(400, "duplicate sheet ids in manifest");
@@ -32,6 +33,15 @@ svc.app.put("/hub/batches/:batchId/sheets/:sheetId", express.raw({ type: () => t
   if (!Buffer.isBuffer(body) || body.length === 0) throw new HttpError(400, "empty body");
   const r = await receiveSheet(d, SheetId.parse(req.params.batchId), SheetId.parse(req.params.sheetId), body, req.header("x-content-sha256") ?? undefined);
   res.status(r.duplicate ? 200 : 201).json(r);
+});
+
+// Staff only (auth block A1): replace a damaged held image with a rescan.
+svc.app.put("/admin/scan/sheets/:sheetId/replacement", express.raw({ type: () => true, limit: "2mb" }), async (req, res) => {
+  const body = req.body as Buffer;
+  if (!Buffer.isBuffer(body) || body.length === 0) throw new HttpError(400, "empty body");
+  const reason = z.string().trim().min(3).max(500).safeParse(req.header("x-reason"));
+  if (!reason.success) throw new HttpError(400, "x-reason header is required");
+  res.json(await replaceSheet(d, SheetId.parse(req.params.sheetId), body, reason.data, req.header("x-content-sha256") ?? undefined));
 });
 
 svc.app.get("/hub/batches/:batchId", async (req, res) => {

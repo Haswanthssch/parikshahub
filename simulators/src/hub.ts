@@ -60,7 +60,8 @@ export function createHubSim(o: { scanUrl: string }) {
         if (started >= Math.min(limit, todo.length)) return;
         const s = todo[started++]!;
         const r = await fetch(`${base}/sheets/${encodeURIComponent(s.sheetId)}`, {
-          method: "PUT", headers: { "content-type": "image/png", "x-content-sha256": s.sha256 }, body: new Uint8Array(s.bytes) });
+          method: "PUT", headers: { "content-type": "image/png", "x-content-sha256": s.sha256 }, body: new Uint8Array(s.bytes) })
+          .catch((err: unknown) => ({ status: 0, err }));
         if (r.status === 201) uploaded++;
         else if (r.status === 200) duplicates++;
         else errors.push(`${s.sheetId}: ${r.status}`);

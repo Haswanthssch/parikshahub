@@ -26,5 +26,17 @@ export const sheets = pgTable("sheets", {
   shift: integer("shift").notNull(),
   sha256: text("sha256").notNull(),
   objectKey: text("object_key").notNull(),
+  /** 1 = as uploaded; each staff-approved rescan of a damaged sheet is n+1 (see sheet_replacements). */
+  version: integer("version").notNull().default(1),
   receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
 }, (t) => [index("sheets_batch").on(t.batchId)]);
+
+/** Audit trail: every replacement of a held image, with who/why. */
+export const sheetReplacements = pgTable("sheet_replacements", {
+  sheetId: text("sheet_id").notNull(),
+  version: integer("version").notNull(),
+  previousSha256: text("previous_sha256").notNull(),
+  sha256: text("sha256").notNull(),
+  reason: text("reason").notNull(),
+  replacedAt: timestamp("replaced_at", { withTimezone: true }).notNull(),
+}, (t) => [primaryKey({ columns: [t.sheetId, t.version] })]);

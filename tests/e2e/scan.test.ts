@@ -55,4 +55,25 @@ describe("C4: scan ingestion (scenario 7, invariant 4)", () => {
     const r = await http("PUT", `${SCAN}/hub/batches/${batchId}`, { hubId: "hub-01", shift: 1, sheets: [{ sheetId: "x", sha256: "0".repeat(64) }] });
     expect(r.status).toBe(409);
   });
+
+  it("a damaged sheet that was stored can be replaced by a rescan: versioned, audited, announced again", async () => {
+    const batchId = `b-${randomUUID().slice(0, 8)}`;
+    await upload({ hubId: "hub-09", batchId, shift: 1, sheets: 2, seed: 4, corruptEvery: 1000 }); // sheet 0 is damaged
+    const sheetId = (await batch(batchId)).sheets[0];
+    const { encodeSheet } = await import("@ph/shared");
+    const rescan = encodeSheet({ sheetId, candidateId: randomUUID(), shift: 1, marks: ["A"] });
+    const sha = (await import("node:crypto")).createHash("sha256").update(rescan).digest("hex");
+    const replace = (reason?: string) => fetch(`${SCAN}/admin/scan/sheets/${sheetId}/replacement`, {
+      method: "PUT", headers: { "content-type": "image/png", "x-content-sha256": sha, ...(reason ? { "x-reason": reason } : {}) }, body: new Uint8Array(rescan) });
+    expect((await replace()).status).toBe(400); // a reason is required
+    const r = await replace("rescanned: original image damaged");
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ sheetVersion: 2 });
+    expect((await replace("same again")).status).toBe(200); // idempotent: same bytes, no new version
+    const ev = (await pool.query(`select envelope->'payload' as p from outbox where routing_key = 'sheet.received.v1'
+      and envelope->'payload'->>'sheetId' = $1 order by (envelope->'payload'->>'sheetVersion')::int`, [sheetId])).rows.map((x) => x.p);
+    expect(ev.map((p) => p.sheetVersion)).toEqual([1, 2]);
+    expect(ev[1].sha256).toBe(sha);
+    expect((await batch(batchId))).toMatchObject({ received: 2, conflicts: [] });
+  });
 });
