@@ -24,7 +24,10 @@ Delivery rules:
 - Header `x-attempt` counts attempts. Default max attempts = number of tiers + 1 (5).
 - Header `x-last-error` holds the last failure.
 - Messages that are not a valid envelope (poison) go directly to `Q.dlq`.
-- Consumers must be idempotent (inbox table) and must tolerate reordering.
+- Consumers must be idempotent (inbox table) and must tolerate reordering. Order is not guaranteed across parallel relays or retries.
+- Handlers time out after 60 s by default and then follow the retry path.
+- If a retry/DLQ queue is missing, the forward is detected as unroutable and the message is requeued after 1 s, never dropped.
+- Every queue is listed in `packages/shared/src/topology.ts` and declared by every service at boot. An event published before its consumer first starts is therefore kept.
 
 ## Events
 

@@ -98,3 +98,14 @@ describe("inbox", () => {
     expect(await conn.db.transaction((tx) => claimInbox(tx, "c2", id))).toBe(true);
   });
 });
+
+describe("outbox relay hardening", () => {
+  it("a publish that never confirms times out, rolls back, and leaves the row for the next pass", async () => {
+    await conn.db.transaction((tx) => appendOutbox(tx, ev()));
+    const stuck: Publisher = { publish: () => new Promise(() => {}) };
+    const started = Date.now();
+    await expect(createRelay({ db: conn.db, publisher: stuck, publishTimeoutMs: 200 }).runOnce()).rejects.toThrow(/timed out/);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(await unpublished()).toBe(1);
+  });
+});

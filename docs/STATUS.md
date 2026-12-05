@@ -28,6 +28,9 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 - C0 Task 5: registration -> payment walking skeleton; `docker compose down -v && docker compose up -d --build --wait && docker compose run --rm tests` gives 26/26 from clean state.
 - Manual crash check (2026-12-05): killed payment-api (Exited 137), submitted 3 applications, restarted; all 3 fee accounts appeared. The events waited in `payment.application-submitted`.
 
+- Final review fixes (2026-12-05): shared TOPOLOGY declared by every service at boot (no event lost before its consumer starts); RabbitMQ fixed hostname + volume (verified: queued message survives `--force-recreate`); handler timeout; unroutable retry/DLQ forward is requeued, not lost; relay publish timeout + `idle_in_transaction_session_timeout`. Suite 30/30 from clean state.
+
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.
 - Local S3 gateway is anonymous; deployment must configure identities.
+- Deferred minors from review: ordering across parallel relays is not guaranteed (consumers must tolerate reordering); clock offset reaches other services up to 1 s late, bad Redis value would crash `now()`; outbox/inbox timestamps use DB `now()` not the settable clock; malformed-JSON 400 lacks trace id (json parser runs before trace middleware); consumer channels lack explicit error listener; migration lock key depends on path; idempotency concurrency not tested with parallel requests; retry tiers top out at 2 min.

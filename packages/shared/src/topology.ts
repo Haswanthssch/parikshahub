@@ -1,0 +1,10 @@
+import type { QueueSpec } from "./broker.js";
+
+/**
+ * Every consumer queue in the platform. Every service declares ALL of them at boot, before its
+ * outbox relay starts, so an event is never published into an exchange with no queue bound yet
+ * (RabbitMQ would confirm and drop it). Add a queue here when adding a consumer.
+ */
+export const TOPOLOGY: QueueSpec[] = [
+  { queue: "payment.application-submitted", bindings: ["application.submitted.v1"] },
+];

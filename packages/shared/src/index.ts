@@ -9,3 +9,5 @@ export * from "./broker.js";
 export * from "./consumer.js";
 export * from "./http.js";
 export * from "./service.js";
+export * from "./timeout.js";
+export * from "./topology.js";

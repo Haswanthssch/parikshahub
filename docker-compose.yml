@@ -46,6 +46,9 @@ services:
 
   rabbitmq:
     image: rabbitmq:4-management-alpine
+    # Fixed hostname = fixed node name, so durable queues (incl. DLQs and pending retries) survive container recreation.
+    hostname: rabbitmq
+    volumes: [rmqdata:/var/lib/rabbitmq]
     environment: { RABBITMQ_DEFAULT_USER: ph, RABBITMQ_DEFAULT_PASS: ph }
     ports: ["5672:5672", "15672:15672"]
     mem_limit: 512m
@@ -106,3 +109,4 @@ services:
 volumes:
   pgdata:
   s3data:
+  rmqdata:

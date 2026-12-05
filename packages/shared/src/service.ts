@@ -1,11 +1,12 @@
 import { sql } from "drizzle-orm";
 import { Redis } from "ioredis";
-import { connectBroker } from "./broker.js";
+import { connectBroker, declareTopology } from "./broker.js";
 import { createRedisClock } from "./clock.js";
 import { createDb, migrateWithLock } from "./db.js";
 import { createHttpApp, errorHandler } from "./http.js";
 import { createLogger } from "./logger.js";
 import { createRelay } from "./outbox.js";
+import { TOPOLOGY } from "./topology.js";
 
 function env(name: string, fallback?: string): string {
   const v = process.env[name] ?? fallback;
@@ -24,6 +25,7 @@ export async function bootService(o: { name: string; database: string; migration
   const redis = new Redis(env("REDIS_URL", "redis://localhost:6379"));
   const clock = await createRedisClock(redis);
   const broker = await connectBroker(env("AMQP_URL", "amqp://ph:ph@localhost:5672"), log);
+  await declareTopology(broker, TOPOLOGY); // before the relay publishes anything
   const relay = createRelay({ db, publisher: broker, onError: (err) => log.error({ err }, "outbox relay error") });
   relay.start();
   const app = createHttpApp(log, async () => {

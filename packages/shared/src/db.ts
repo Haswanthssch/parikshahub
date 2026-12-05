@@ -8,7 +8,8 @@ export type Db = NodePgDatabase<any>;
 export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 export function createDb(url: string, max = 10): { db: Db; pool: pg.Pool } {
-  const pool = new pg.Pool({ connectionString: url, max });
+  // Safety net: Postgres kills a session left idle inside a transaction (e.g. a stuck relay) after 60s.
+  const pool = new pg.Pool({ connectionString: url, max, idle_in_transaction_session_timeout: 60_000 });
   return { db: drizzle(pool), pool };
 }
 

@@ -2,6 +2,7 @@ import { inArray, sql } from "drizzle-orm";
 import { bigserial, index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import type { Db, Tx } from "./db.js";
 import { routingKey, type EventEnvelope } from "./envelope.js";
+import { withTimeout } from "./timeout.js";
 
 /**
  * Transactional outbox. A service writes its state change AND the event announcing it in the
@@ -35,11 +36,14 @@ export function createRelay(o: {
   publisher: Publisher;
   batchSize?: number;
   intervalMs?: number;
+  /** Max wait for one broker confirm; on timeout the batch rolls back and is retried. */
+  publishTimeoutMs?: number;
   afterPublishHook?: (e: EventEnvelope) => void;
   onError?: (err: unknown) => void;
 }) {
   const batchSize = o.batchSize ?? 100;
   const intervalMs = o.intervalMs ?? 200;
+  const publishTimeoutMs = o.publishTimeoutMs ?? 10_000;
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<unknown> | undefined;
   let stopped = false;
@@ -55,7 +59,7 @@ export function createRelay(o: {
         sql`select id, envelope from outbox where published_at is null order by id limit ${batchSize} for update skip locked`,
       );
       for (const r of rows) {
-        await o.publisher.publish(r.envelope);
+        await withTimeout(o.publisher.publish(r.envelope), publishTimeoutMs, "outbox publish");
         o.afterPublishHook?.(r.envelope);
       }
       if (rows.length) {

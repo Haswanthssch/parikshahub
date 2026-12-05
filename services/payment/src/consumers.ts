@@ -8,7 +8,7 @@ const ApplicationSubmittedV1 = z.object({ applicationId: z.uuid(), feeWaiver: z.
 
 export async function startConsumers(broker: Broker, db: Db) {
   const queue = "payment.application-submitted";
-  await broker.declareQueue(queue, ["application.submitted.v1"]);
+  // Queue declared at boot from the shared TOPOLOGY registry.
   await broker.consume(queue, idempotent(db, queue, async (e, tx) => {
     const p = ApplicationSubmittedV1.safeParse(e.payload);
     if (!p.success) throw new PoisonMessageError(`bad application.submitted.v1 payload: ${p.error.message}`);

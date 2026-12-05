@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { connect, type ConfirmChannel, type ConsumeMessage } from "amqplib";
 import type { Logger } from "pino";
 import { parseEnvelope, PoisonMessageError, routingKey, type EventEnvelope } from "./envelope.js";
 import type { Publisher } from "./outbox.js";
+import { withTimeout } from "./timeout.js";
 import { TRACE_HEADER, runWithTrace } from "./trace.js";
 
 export const EXCHANGE = "ph.events";
@@ -10,9 +12,25 @@ const DEFAULT_TIERS = [1_000, 5_000, 30_000, 120_000];
 
 export type Handler = (e: EventEnvelope) => Promise<void>;
 
+export interface QueueSpec {
+  queue: string;
+  bindings: string[];
+  maxPriority?: number;
+  retryTiersMs?: number[];
+}
+
+/** Declares every queue (with its retry tiers and DLQ) on this connection. Idempotent. */
+export async function declareTopology(broker: Broker, specs: QueueSpec[]): Promise<void> {
+  for (const s of specs) await broker.declareQueue(s.queue, s.bindings, { maxPriority: s.maxPriority, retryTiersMs: s.retryTiersMs });
+}
+
 export interface Broker extends Publisher {
   declareQueue(name: string, bindings: string[], o?: { maxPriority?: number; retryTiersMs?: number[] }): Promise<void>;
-  consume(queue: string, handler: Handler, o?: { prefetch?: number; maxAttempts?: number }): Promise<{ cancel(): Promise<void> }>;
+  consume(
+    queue: string,
+    handler: Handler,
+    o?: { prefetch?: number; maxAttempts?: number; handlerTimeoutMs?: number },
+  ): Promise<{ cancel(): Promise<void> }>;
   close(): Promise<void>;
 }
 
@@ -87,21 +105,35 @@ export async function connectBroker(
       const ch = await conn.createConfirmChannel();
       // prefetch = back-pressure: at most this many unacked messages in flight per consumer.
       await ch.prefetch(o.prefetch ?? 10);
+      const handlerTimeoutMs = o.handlerTimeoutMs ?? 60_000;
 
-      const forward = (to: string, msg: ConsumeMessage, headers: Record<string, unknown>) =>
-        confirmedSend(ch, (cb) =>
+      // A forward to a missing queue is unroutable: RabbitMQ returns it (mandatory) and then
+      // still confirms it. Track returns so such a forward counts as failed, not delivered.
+      const returned = new Set<string>();
+      ch.on("return", (m: ConsumeMessage) => {
+        const id = m.properties.headers?.["x-forward-id"];
+        if (typeof id === "string") returned.add(id);
+      });
+      const forward = async (to: string, msg: ConsumeMessage, headers: Record<string, unknown>) => {
+        const forwardId = randomUUID();
+        await confirmedSend(ch, (cb) =>
           ch.sendToQueue(to, msg.content, {
             ...msg.properties,
             persistent: true,
-            headers: { ...msg.properties.headers, ...headers },
-          }, cb),
+            mandatory: true,
+            headers: { ...msg.properties.headers, ...headers, "x-forward-id": forwardId },
+          } as Parameters<typeof ch.sendToQueue>[2], cb),
         );
+        if (returned.delete(forwardId)) throw new Error(`forward to ${to} was unroutable (queue missing?)`);
+      };
 
       const onMessage = async (msg: ConsumeMessage) => {
         const attempt = Number(msg.properties.headers?.["x-attempt"] ?? 1);
         try {
           const e = parseEnvelope(msg.content);
-          await runWithTrace(e.traceId, () => handler(e));
+          // A hung handler would hold a prefetch slot forever. On timeout the message follows the
+          // retry path; the handler may still finish later, which is safe because handlers are idempotent.
+          await runWithTrace(e.traceId, () => withTimeout(handler(e), handlerTimeoutMs, `handler for ${queue}`));
         } catch (err) {
           const reason = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
           if (err instanceof PoisonMessageError || attempt >= maxAttempts) {
@@ -120,7 +152,14 @@ export async function connectBroker(
       const inFlight = new Set<Promise<void>>();
       const { consumerTag } = await ch.consume(queue, (msg) => {
         if (!msg) return;
-        const p = onMessage(msg).catch((err) => log.error({ err, queue }, "could not route failed message; it will be redelivered"));
+        const p = onMessage(msg).catch((err) => {
+          // Could not move it to retry/DLQ: put it back on the queue after a pause, never drop it
+          // and never leave it unacked (that would hold a prefetch slot until the channel dies).
+          log.error({ err, queue }, "could not route failed message; requeueing");
+          setTimeout(() => {
+            try { ch.nack(msg, false, true); } catch (e) { log.error({ err: e }, "nack failed; broker will redeliver on channel close"); }
+          }, 1000);
+        });
         inFlight.add(p);
         void p.finally(() => inFlight.delete(p));
       });
