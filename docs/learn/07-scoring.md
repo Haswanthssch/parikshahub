@@ -49,6 +49,24 @@
   - Fix: a cheap indexed gate (scores for this key version ≥ total) first; only the last chunks run the full check.
   - Lesson: a correctness check that is O(all data) must not sit on the per-item hot path.
 
+## What review found (and the fixes)
+- **Normalisation saw several snapshots.** A key published between "is anything pending?" and "read the rows" could silently drop a whole shift.
+  - Fix: one REPEATABLE READ snapshot for every check and the rows, plus a try-lock.
+  - If the lock is busy: a chunk message retries; an API caller waits briefly and retries.
+- **The progress gate could stay shut for good** when an enumerated sheet turned unreadable before its chunk ran.
+  - Fix: progress = finished chunks (`rescore_chunks`, so a redelivery counts once). The last chunk runs the full check, which copes with status changes.
+- **Nobody normalised after the review queue emptied.** Fix: resolving the last open review triggers normalisation.
+  - It first failed intermittently in tests: the live worker held the lock, so the API gave up on "busy". That is now the bounded retry described above.
+- **"Why did my mark change" now gives `reasons`:** `answer key revised`, `sheet replaced`, or `shift or overall statistics changed`, plus per-question `changes` for a key revision.
+- A revised key must keep the same number of questions.
+- **Deferred to later blocks (decided here):**
+  - **Completeness is checked at publication (R1), not here.** Results publish only if:
+    1. scan reports every manifest received, with no conflicts;
+    2. no sheet is corrupt or awaiting review;
+    3. the normalisation's input hash equals a fresh recompute;
+    4. every shift's key is marked final.
+  - The C6 invariant checker compares scan's sheet count with scoring's (a `sheet.received` dead-lettered in scoring would otherwise be invisible) and alerts on non-empty DLQs.
+
 ## Interview questions
 - *Why per-shift keys?* Each shift sits a different paper. The brief's story (a revised key applied to two shifts but not the third) is why normalisation records the exact key version per shift it used.
 - *Two chunks finish at once: two normalisations?* No. Normalisation takes an advisory lock and compares an input hash. The second sees the same inputs and returns the existing version.
