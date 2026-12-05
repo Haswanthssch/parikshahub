@@ -49,6 +49,8 @@ Delivery rules:
   - It calls the gateway `POST /refunds` with `refundId` as the idempotency key; a gateway error or timeout → broker retry tiers.
   - It moves the refund `requested → refunded` once.
 
+- **Re-publication:** the reconciler's sweeper re-publishes a refund still `requested` after `REFUND_RESEND_AFTER_MS` (same refundId, new eventId).
+
 ### `payment.refunded.v1`
 - **Producer:** payment refund worker.
 - **Payload:** `{ refundId: uuid, attemptId: uuid, amountPaise: int }`

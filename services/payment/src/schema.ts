@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, index, integer, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, index, integer, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 export { inbox, outbox } from "@ph/shared/tables";
 
@@ -32,6 +32,8 @@ export const paymentAttempts = pgTable(
     amountPaise: integer("amount_paise").notNull(),
     status: text("status").notNull(),
     gatewayTxnId: text("gateway_txn_id"),
+    /** True once the gateway confirmed this order can never be charged (cancelled/voided). */
+    gatewayClosed: boolean("gateway_closed").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
   },
@@ -55,6 +57,8 @@ export const refunds = pgTable(
     status: text("status").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
+    /** When the refund-requested event was last (re)published; the sweeper re-sends stale ones. */
+    lastPublishedAt: timestamp("last_published_at", { withTimezone: true }),
   },
   (t) => [check("refund_status_valid", sql`${t.status} in ('requested', 'refunded')`)],
 );

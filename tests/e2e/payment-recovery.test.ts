@@ -32,7 +32,8 @@ describe("C1 payment recovery: reconciler and refund worker", () => {
 
   it("a charge the gateway first reported as failed is refunded exactly once when a second attempt was paid", async () => {
     const id = await applicantWithFee();
-    await gwFaults({ dropCallbacks: true, statusLies: "failed" });
+    // cancelLies: the gateway says it voided A but A stays payable, so a duplicate charge is still possible.
+    await gwFaults({ dropCallbacks: true, statusLies: "failed", cancelLies: true });
     const a = (await pay(id)).json.attemptId as string;
     await eventually(async () => (await attempt(a)).status === "failed", 15000, "A marked failed by reconciler");
 
@@ -54,7 +55,8 @@ describe("C1 payment recovery: reconciler and refund worker", () => {
 
   it("a refund call that times out after the gateway processed it is retried without refunding twice", async () => {
     const id = await applicantWithFee();
-    await gwFaults({ dropCallbacks: true, statusLies: "failed" });
+    // cancelLies: the gateway says it voided A but A stays payable, so a duplicate charge is still possible.
+    await gwFaults({ dropCallbacks: true, statusLies: "failed", cancelLies: true });
     const a = (await pay(id)).json.attemptId as string;
     await eventually(async () => (await attempt(a)).status === "failed", 15000, "A failed");
     await gwFaults({ dropCallbacks: false, statusLies: null, refundTimeoutMs: 8000 });

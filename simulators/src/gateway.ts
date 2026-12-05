@@ -15,14 +15,16 @@ export interface Faults {
   dropCallbacks: boolean;
   statusLies: "pending" | "failed" | null;
   refundTimeoutMs: number;
+  /** Cancel reports "cancelled" but leaves the order payable (an unreliable gateway). */
+  cancelLies: boolean;
   down: boolean;
 }
 const DEFAULT_FAULTS: Faults = {
   createTimeoutMs: 0, callbackCopies: 1, lateCopyDelayMs: 0, dropCallbacks: false,
-  statusLies: null, refundTimeoutMs: 0, down: false,
+  statusLies: null, refundTimeoutMs: 0, cancelLies: false, down: false,
 };
 
-interface Order { attemptId: string; gatewayOrderId: string; amountPaise: number; callbackUrl: string; status: "pending" | "success" | "failed"; gatewayTxnId?: string }
+interface Order { attemptId: string; gatewayOrderId: string; amountPaise: number; callbackUrl: string; status: "pending" | "success" | "failed" | "cancelled"; gatewayTxnId?: string }
 interface Charge { attemptId: string; gatewayTxnId: string; amountPaise: number; at: string }
 interface Refund { refundId: string; attemptId: string; amountPaise: number; at: string }
 
@@ -85,8 +87,23 @@ export function createGatewaySim(o: { secret: string; log?: (msg: string, extra?
 
   app.get("/status/:attemptId", (req, res) => {
     const order = orders.get(req.params.attemptId);
-    const status = faults.statusLies ?? order?.status ?? "pending";
+    const truth = order?.status === "cancelled" ? "failed" : order?.status;
+    const status = faults.statusLies ?? truth ?? "pending";
     res.json({ attemptId: req.params.attemptId, status, gatewayTxnId: status === "success" ? order?.gatewayTxnId : undefined, amountPaise: order?.amountPaise });
+  });
+
+  /**
+   * Void an order. Authoritative answer: "cancelled" (can never be charged now) or "success"
+   * (it was already charged). Real gateways expose this as cancel/void of an authorisation.
+   */
+  app.post("/orders/:attemptId/cancel", (req, res) => {
+    const order = orders.get(req.params.attemptId);
+    if (!order) return void res.json({ attemptId: req.params.attemptId, status: "cancelled" });
+    if (order.status === "success") {
+      return void res.json({ attemptId: order.attemptId, status: "success", gatewayTxnId: order.gatewayTxnId, amountPaise: order.amountPaise });
+    }
+    if (!faults.cancelLies) order.status = "cancelled";
+    res.json({ attemptId: order.attemptId, status: "cancelled" });
   });
 
   app.post("/refunds", async (req, res) => {

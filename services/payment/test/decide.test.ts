@@ -37,29 +37,35 @@ describe("decide (table)", () => {
 });
 
 /**
- * Property: whatever order the gateway's signals arrive in, duplicated, dropped or lying,
- * at most one attempt is ever `succeeded`, and once the gateway's truth is finally observed
- * every charged attempt is either the one paid attempt or being refunded.
+ * Property: model of the real system. The gateway may drop or duplicate callbacks and its status
+ * query may lie; the reconciler only re-checks "initiated" attempts (status query) and unvoided
+ * "failed" attempts (void at the gateway, whose answer is authoritative); a new attempt is only
+ * created once earlier failed attempts are voided. Invariant 1: at most one attempt is paid, and once
+ * the reconciler has run, every charge is either the paid attempt or refunded.
  */
 describe("decide (property: invariant 1, fee half)", () => {
+  type Truth = "pending" | "success" | "failed" | "cancelled";
+  type Att = { status: AttemptStatus; amountPaise: number; gateway: Truth; closed: boolean };
   type Act =
     | { k: "newAttempt" }
     | { k: "charge"; i: number }
     | { k: "decline"; i: number }
     | { k: "callback"; i: number }
-    | { k: "status"; i: number; lie: "pending" | "failed" | null };
+    | { k: "status"; i: number; lie: "pending" | "failed" | null }
+    | { k: "void"; i: number };
   const act: fc.Arbitrary<Act> = fc.oneof(
     fc.constant({ k: "newAttempt" as const }),
     fc.record({ k: fc.constant("charge" as const), i: fc.nat(3) }),
     fc.record({ k: fc.constant("decline" as const), i: fc.nat(3) }),
     fc.record({ k: fc.constant("callback" as const), i: fc.nat(3) }),
     fc.record({ k: fc.constant("status" as const), i: fc.nat(3), lie: fc.constantFrom("pending" as const, "failed" as const, null) }),
+    fc.record({ k: fc.constant("void" as const), i: fc.nat(3) }),
   );
 
   it("holds for random signal sequences", () => {
     fc.assert(
       fc.property(fc.array(act, { maxLength: 40 }), (acts) => {
-        const attempts: { status: AttemptStatus; amountPaise: number; gateway: "pending" | "success" | "failed" }[] = [];
+        const attempts: Att[] = [];
         let feePaid = 0;
         let refunds = 0;
         const apply = (i: number, s: Signal) => {
@@ -71,31 +77,45 @@ describe("decide (property: invariant 1, fee half)", () => {
           if (d.effects.includes("mark_fee_paid")) feePaid++;
           if (d.effects.includes("request_refund")) refunds++;
         };
+        const truthAsStatus = (t: Truth) => (t === "cancelled" ? "failed" : t) as Signal["status"];
+        // closeAtGateway: void the order; "success" if it was already charged.
+        const voidAtGateway = (i: number) => {
+          const a = attempts[i]!;
+          if (a.gateway === "success") apply(i, S("status", "success"));
+          else { a.gateway = "cancelled"; a.closed = true; }
+        };
         for (const x of acts) {
           if (x.k === "newAttempt") {
-            // DB partial unique index: no new attempt while one is initiated or succeeded.
-            if (!attempts.some((a) => a.status === "initiated" || a.status === "succeeded")) {
-              attempts.push({ status: "initiated", amountPaise: 50000, gateway: "pending" });
-            }
+            if (feePaid) continue; // fee no longer awaiting payment → 409
+            if (attempts.some((a) => a.status === "initiated")) continue; // reuse the open attempt
+            attempts.forEach((a, i) => { if (a.status === "failed" && !a.closed) voidAtGateway(i); });
+            if (feePaid) continue; // an earlier attempt turned out to be paid
+            attempts.push({ status: "initiated", amountPaise: 50000, gateway: "pending", closed: false });
             continue;
           }
           const a = attempts[x.i];
           if (!a) continue;
           if (x.k === "charge" && a.gateway === "pending") a.gateway = "success";
           else if (x.k === "decline" && a.gateway === "pending") a.gateway = "failed";
-          else if (x.k === "callback" && a.gateway !== "pending") apply(x.i, S("callback", a.gateway));
-          else if (x.k === "status") apply(x.i, S("status", x.lie ?? a.gateway));
+          else if (x.k === "callback" && (a.gateway === "success" || a.gateway === "failed")) apply(x.i, S("callback", a.gateway));
+          else if (x.k === "status" && a.status === "initiated") apply(x.i, S("status", x.lie ?? truthAsStatus(a.gateway)));
+          else if (x.k === "void" && a.status === "failed" && !a.closed) voidAtGateway(x.i);
         }
         expect(attempts.filter((a) => a.status === "succeeded").length).toBeLessThanOrEqual(1);
         expect(feePaid).toBeLessThanOrEqual(1);
-        // Reconciler eventually sees the truth for every attempt.
-        attempts.forEach((a, i) => apply(i, S("status", a.gateway)));
+        // The reconciler eventually runs with an honest gateway, on exactly what it selects.
+        for (let round = 0; round < 3; round++) {
+          attempts.forEach((a, i) => {
+            if (a.status === "initiated") apply(i, S("status", truthAsStatus(a.gateway)));
+            else if (a.status === "failed" && !a.closed) voidAtGateway(i);
+          });
+        }
         const charged = attempts.filter((a) => a.gateway === "success").length;
         for (const a of attempts) if (a.gateway === "success") expect(["succeeded", "duplicate_refunding"]).toContain(a.status);
         expect(charged - refunds).toBe(charged > 0 ? 1 : 0);
         expect(feePaid).toBe(charged > 0 ? 1 : 0);
       }),
-      { numRuns: 2000 },
+      { numRuns: 3000 },
     );
   });
 });

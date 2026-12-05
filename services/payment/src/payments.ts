@@ -1,5 +1,5 @@
 import { appendOutbox, HttpError, makeEvent, type Clock, type Db, type Logger, type Tx } from "@ph/shared";
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { decide, type AttemptStatus, type Signal } from "./decide.js";
 import type { GatewayClient } from "./gateway-client.js";
 import { feeAccounts, paymentAttempts, refunds } from "./schema.js";
@@ -10,39 +10,85 @@ export interface Deps { db: Db; clock: Clock; log: Logger; gateway: GatewayClien
 const lockFee = async (tx: Tx, applicantId: string) =>
   (await tx.select().from(feeAccounts).where(eq(feeAccounts.applicantId, applicantId)).for("update"))[0];
 
+const unclosedFailed = (applicantId: string) => and(
+  eq(paymentAttempts.applicantId, applicantId), eq(paymentAttempts.purpose, EXAM_FEE),
+  eq(paymentAttempts.status, "failed"), eq(paymentAttempts.gatewayClosed, false),
+);
+
 /**
- * Start (or resume) paying the exam fee. Never creates a second open attempt: a retry after a
- * timeout gets the same attempt, and the gateway is idempotent on the attempt id.
+ * Ask the gateway to void a failed attempt's order. Its answer is authoritative:
+ * "success" means it was charged after all (applied as a success signal);
+ * "cancelled" means it can never be charged, so the attempt is closed.
+ */
+export async function closeAtGateway(d: Deps, a: { id: string; amountPaise: number }) {
+  const r = await d.gateway.cancel(a.id);
+  if (r.status === "success") {
+    return applySignal(d, a.id, { source: "status", status: "success", amountPaise: r.amountPaise ?? -1, gatewayTxnId: r.gatewayTxnId });
+  }
+  await d.db.update(paymentAttempts).set({ gatewayClosed: true, updatedAt: d.clock.now() }).where(eq(paymentAttempts.id, a.id));
+  return { code: 200 as const, status: "failed" as AttemptStatus };
+}
+
+/**
+ * Start (or resume) paying the exam fee. Never creates a second open attempt, and never creates a
+ * new one while an earlier "failed" attempt could still be charged: those are voided first.
  */
 export async function startPayment(d: Deps, applicantId: string) {
-  const { status, attempt } = await d.db.transaction(async (tx) => {
+  // Phase 1: reuse an open attempt, or find earlier failed attempts that are not yet voided.
+  const first = await d.db.transaction(async (tx) => {
     const fee = await lockFee(tx, applicantId);
     if (!fee) throw new HttpError(404, "no fee account for this applicant");
     if (fee.status !== "awaiting_payment") throw new HttpError(409, `fee is ${fee.status}`);
     const [open] = await tx.select().from(paymentAttempts).where(and(
       eq(paymentAttempts.applicantId, applicantId), eq(paymentAttempts.purpose, EXAM_FEE), eq(paymentAttempts.status, "initiated"),
     ));
-    if (open) return { status: 200, attempt: open };
-    const now = d.clock.now();
-    const [created] = await tx.insert(paymentAttempts).values({
-      applicantId, purpose: EXAM_FEE, amountPaise: fee.amountPaise, status: "initiated", createdAt: now, updatedAt: now,
-    }).returning();
-    return { status: 201, attempt: created! };
+    if (open) return { open };
+    return { toClose: await tx.select().from(paymentAttempts).where(unclosedFailed(applicantId)) };
   });
 
-  // Outside the transaction: never hold row locks while waiting on the network.
+  let result: { status: number; attempt: typeof paymentAttempts.$inferSelect };
+  if (first.open) {
+    result = { status: 200, attempt: first.open };
+  } else {
+    // Phase 2 (no transaction held across the network): void earlier failed orders.
+    for (const a of first.toClose ?? []) {
+      try {
+        await closeAtGateway(d, a);
+      } catch (err) {
+        d.log.warn({ err, attemptId: a.id }, "could not void earlier attempt at gateway");
+        throw new HttpError(503, "an earlier payment attempt is still being verified with the gateway; try again shortly");
+      }
+    }
+    // Phase 3: re-check under the lock (an earlier attempt may have turned out paid) and create.
+    result = await d.db.transaction(async (tx) => {
+      const fee = await lockFee(tx, applicantId);
+      if (fee!.status !== "awaiting_payment") throw new HttpError(409, `fee is ${fee!.status}`);
+      const [open] = await tx.select().from(paymentAttempts).where(and(
+        eq(paymentAttempts.applicantId, applicantId), eq(paymentAttempts.purpose, EXAM_FEE), eq(paymentAttempts.status, "initiated"),
+      ));
+      if (open) return { status: 200, attempt: open };
+      const [stillOpen] = await tx.select({ id: paymentAttempts.id }).from(paymentAttempts).where(unclosedFailed(applicantId));
+      if (stillOpen) throw new HttpError(503, "an earlier payment attempt is still being verified with the gateway; try again shortly");
+      const now = d.clock.now();
+      const [created] = await tx.insert(paymentAttempts).values({
+        applicantId, purpose: EXAM_FEE, amountPaise: fee!.amountPaise, status: "initiated", createdAt: now, updatedAt: now,
+      }).returning();
+      return { status: 201, attempt: created! };
+    });
+  }
+
   try {
-    await d.gateway.createOrder({ attemptId: attempt.id, amountPaise: attempt.amountPaise, callbackUrl: d.callbackUrl });
+    await d.gateway.createOrder({ attemptId: result.attempt.id, amountPaise: result.attempt.amountPaise, callbackUrl: d.callbackUrl });
   } catch (err) {
     // A timeout does not mean the order failed; the reconciler will ask the gateway later.
-    d.log.warn({ err, attemptId: attempt.id }, "gateway createOrder failed or timed out; attempt stays initiated");
+    d.log.warn({ err, attemptId: result.attempt.id }, "gateway createOrder failed or timed out; attempt stays initiated");
   }
-  return { status, attempt };
+  return result;
 }
 
 /**
- * Apply one gateway signal (callback or status query) to an attempt. Locks the applicant's fee
- * row first, then the attempt, so all signals for one applicant are applied one at a time.
+ * Apply one gateway signal (callback, status query or cancel answer) to an attempt. Locks the
+ * applicant's fee row first, then the attempt, so all signals for one applicant are applied one at a time.
  */
 export async function applySignal(d: Deps, attemptId: string, s: Signal & { gatewayTxnId?: string | null }) {
   return d.db.transaction(async (tx) => {
@@ -76,14 +122,10 @@ export async function applySignal(d: Deps, attemptId: string, s: Signal & { gate
           payload: { applicantId: a.applicantId, method: "payment", attemptId: a.id, amountPaise: a.amountPaise },
         }, d.clock));
       } else {
-        const [refund] = await tx.insert(refunds).values({ attemptId: a.id, amountPaise: a.amountPaise, status: "requested", createdAt: now })
-          .onConflictDoNothing().returning();
-        if (refund) {
-          await appendOutbox(tx, makeEvent({
-            type: "payment.refund-requested", version: 1, aggregateId: a.applicantId, producer: "payment",
-            payload: { refundId: refund.id, attemptId: a.id, applicantId: a.applicantId, amountPaise: a.amountPaise, reason: "duplicate_charge" },
-          }, d.clock));
-        }
+        const [refund] = await tx.insert(refunds).values({
+          attemptId: a.id, amountPaise: a.amountPaise, status: "requested", createdAt: now, lastPublishedAt: now,
+        }).onConflictDoNothing().returning();
+        if (refund) await appendOutbox(tx, refundRequested(d.clock, refund, a.applicantId));
       }
     }
     if (decision.next !== a.status) d.log.info({ attemptId, from: a.status, to: decision.next, source: s.source }, "attempt transition");
@@ -91,22 +133,73 @@ export async function applySignal(d: Deps, attemptId: string, s: Signal & { gate
   });
 }
 
-/** Re-check stale initiated attempts against the gateway's status query. Returns how many were checked. */
-export async function reconcileOnce(d: Deps, staleAfterMs: number, batch = 200): Promise<number> {
-  const cutoff = new Date(d.clock.now().getTime() - staleAfterMs);
-  const stale = await d.db.select({ id: paymentAttempts.id, amountPaise: paymentAttempts.amountPaise }).from(paymentAttempts)
-    .where(and(eq(paymentAttempts.status, "initiated"), sql`${paymentAttempts.updatedAt} < ${cutoff.toISOString()}`))
+const refundRequested = (clock: Clock, r: { id: string; attemptId: string; amountPaise: number }, applicantId: string) =>
+  makeEvent({
+    type: "payment.refund-requested", version: 1, aggregateId: applicantId, producer: "payment",
+    payload: { refundId: r.id, attemptId: r.attemptId, applicantId, amountPaise: r.amountPaise, reason: "duplicate_charge" },
+  }, clock);
+
+/**
+ * One reconciler pass:
+ * - stale "initiated" attempts: ask the gateway's status query;
+ * - "failed" attempts not yet voided (within the recheck window): void them at the gateway, which
+ *   also reveals a charge hidden behind a wrong "failed" status.
+ */
+export async function reconcileOnce(d: Deps, staleAfterMs: number, failedRecheckWindowMs = 72 * 3600_000, batch = 200): Promise<number> {
+  const now = d.clock.now().getTime();
+  const stale = new Date(now - staleAfterMs).toISOString();
+  const windowStart = new Date(now - failedRecheckWindowMs).toISOString();
+  const due = await d.db.select({ id: paymentAttempts.id, status: paymentAttempts.status, amountPaise: paymentAttempts.amountPaise })
+    .from(paymentAttempts)
+    .where(and(
+      sql`${paymentAttempts.updatedAt} < ${stale}`,
+      or(
+        eq(paymentAttempts.status, "initiated"),
+        and(eq(paymentAttempts.status, "failed"), eq(paymentAttempts.gatewayClosed, false), sql`${paymentAttempts.createdAt} > ${windowStart}`),
+      ),
+    ))
     .orderBy(paymentAttempts.updatedAt).limit(batch);
-  for (const a of stale) {
+
+  for (const a of due) {
     try {
+      if (a.status === "failed") {
+        await closeAtGateway(d, a);
+        continue;
+      }
       const st = await d.gateway.status(a.id);
-      const r = await applySignal(d, a.id, { source: "status", status: st.status, amountPaise: st.amountPaise ?? a.amountPaise, gatewayTxnId: st.gatewayTxnId });
-      if (r.code === 200 && r.status === "initiated") {
+      // A non-pending answer without an amount cannot be checked, so it is rejected (-1 never matches).
+      const amountPaise = st.status === "pending" ? a.amountPaise : (st.amountPaise ?? -1);
+      const r = await applySignal(d, a.id, { source: "status", status: st.status, amountPaise, gatewayTxnId: st.gatewayTxnId });
+      if (r.code !== 200 || r.status === "initiated") {
+        // Push it to the back of the queue so a stuck attempt cannot starve the others.
         await d.db.update(paymentAttempts).set({ updatedAt: d.clock.now() }).where(and(eq(paymentAttempts.id, a.id), eq(paymentAttempts.status, "initiated")));
       }
     } catch (err) {
-      d.log.warn({ err, attemptId: a.id }, "reconcile: gateway status query failed; will retry next tick");
+      d.log.warn({ err, attemptId: a.id }, "reconcile: gateway call failed; will retry next tick");
     }
   }
-  return stale.length;
+  return due.length;
+}
+
+/**
+ * Refund sweeper: a refund still "requested" whose event was last published long ago is published
+ * again (same refundId, so the worker and gateway stay idempotent). Covers messages lost or parked in a DLQ.
+ */
+export async function sweepRefunds(d: Deps, resendAfterMs: number, batch = 100): Promise<number> {
+  const cutoff = new Date(d.clock.now().getTime() - resendAfterMs).toISOString();
+  return d.db.transaction(async (tx) => {
+    const stuck = await tx.select().from(refunds)
+      .where(and(eq(refunds.status, "requested"), or(isNull(refunds.lastPublishedAt), lt(refunds.lastPublishedAt, sql`${cutoff}::timestamptz`))))
+      .limit(batch).for("update", { skipLocked: true });
+    if (!stuck.length) return 0;
+    const attempts = await tx.select({ id: paymentAttempts.id, applicantId: paymentAttempts.applicantId }).from(paymentAttempts)
+      .where(inArray(paymentAttempts.id, stuck.map((r) => r.attemptId)));
+    const applicantOf = new Map(attempts.map((a) => [a.id, a.applicantId]));
+    for (const r of stuck) {
+      await appendOutbox(tx, refundRequested(d.clock, r, applicantOf.get(r.attemptId)!));
+      d.log.warn({ refundId: r.id }, "refund still pending; re-publishing request");
+    }
+    await tx.update(refunds).set({ lastPublishedAt: d.clock.now() }).where(inArray(refunds.id, stuck.map((r) => r.id)));
+    return stuck.length;
+  });
 }

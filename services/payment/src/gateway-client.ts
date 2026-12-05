@@ -15,6 +15,8 @@ export function createGatewayClient(baseUrl: string) {
       call<{ gatewayOrderId: string }>("POST", "/orders", b, 3000),
     status: (attemptId: string) =>
       call<{ status: "pending" | "success" | "failed"; gatewayTxnId?: string; amountPaise?: number }>("GET", `/status/${encodeURIComponent(attemptId)}`, undefined, 3000),
+    cancel: (attemptId: string) =>
+      call<{ status: "cancelled" | "success"; gatewayTxnId?: string; amountPaise?: number }>("POST", `/orders/${encodeURIComponent(attemptId)}/cancel`, {}, 3000),
     refund: (b: { refundId: string; attemptId: string; amountPaise: number }) =>
       call<{ refundId: string; status: "refunded" }>("POST", "/refunds", b, 5000),
   };

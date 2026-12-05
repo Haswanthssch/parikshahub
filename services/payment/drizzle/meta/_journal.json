@@ -15,6 +15,13 @@
       "when": 1796455478974,
       "tag": "0001_great_sage",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796456273710,
+      "tag": "0002_tough_randall_flagg",
+      "breakpoints": true
     }
   ]
 }

@@ -95,7 +95,7 @@ services:
     <<: *node
     command: ["node", "--import", "tsx", "services/payment/src/reconciler.ts"]
     # Demo timings: production would use STALE_AFTER_MS=30000.
-    environment: { <<: *node-env, PORT: "4012", STALE_AFTER_MS: "2000", RECONCILE_INTERVAL_MS: "1000" }
+    environment: { <<: *node-env, PORT: "4012", STALE_AFTER_MS: "2000", RECONCILE_INTERVAL_MS: "1000", REFUND_RESEND_AFTER_MS: "8000" }
     healthcheck: *http-health
 
   payment-refund-worker:
@@ -129,6 +129,7 @@ services:
       REGISTRATION_URL: http://registration-api:4001
       PAYMENT_URL: http://payment-api:4002
       SIM_GATEWAY_URL: http://simulators:4100
+      RABBIT_MGMT_URL: http://rabbitmq:15672
     depends_on:
       <<: *node-deps
       registration-api: { condition: service_healthy }

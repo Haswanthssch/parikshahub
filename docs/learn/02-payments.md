@@ -35,10 +35,16 @@ Invariant 1: **no applicant is charged the exam fee more than once.**
   - Reconciler killed: work waits; on restart it continues (manual check in STATUS).
   - Two reconcilers: both are safe, because `applySignal` locks and is idempotent.
 
+## 4b. The bug review found, and why "void" fixes it
+- **The hole.** Gateway charges attempt A. The callback is lost, and the status query wrongly says "failed". We mark A failed and never look again. The candidate is charged, and either pays again (charged twice, no refund) or is shown as unpaid.
+- **Why the property test missed it.** Its final step let the model "see the truth" for *every* attempt, but the real reconciler only looked at `initiated` ones. **A property test is only as good as its model of reality.** The model now does exactly what the reconciler does, and when we put the old behaviour back, fast-check found this 3-step story immediately.
+- **The fix.** A failed attempt is *voided* at the gateway before any new attempt, and by the reconciler. Void answers "cancelled" (now uncharged forever) or "success" (it was charged, so it is applied as a success).
+
 ## 5. Exactly-once refund
 - **What.** A duplicate charge produces a `refunds` row (unique per attempt) and a `payment.refund-requested` event in the same transaction. The refund worker consumes it and calls the gateway's refund endpoint with `refundId` as the idempotency key.
 - **Why.** The refund call itself can time out after the gateway already refunded. Retrying with the same key is a no-op at the gateway.
-- **Test.** `payment-recovery.test.ts › a refund call that times out … is retried without refunding twice`: the ledger shows 1 refund.
+- **Sweeper.** If the refund message itself is lost or dead-lettered, the reconciler re-publishes refunds still `requested` after a while. The refundId is the same, so this is still exactly once.
+- **Test.** `payment-recovery.test.ts › a refund call that times out … is retried without refunding twice`: the ledger shows 1 refund. `payment-review-fixes.test.ts › I2`: queues purged, the sweeper re-sends, the refund completes once.
 
 ## 6. Signed webhooks (HMAC)
 - **What.** The gateway signs the raw callback body with a shared secret (`HMAC-SHA256`). We recompute and compare in constant time.
