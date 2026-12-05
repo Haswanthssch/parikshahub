@@ -23,7 +23,9 @@ export async function createRedisClock(
   let offset = 0;
   const refresh = async () => {
     const v = await redis.get(KEY);
-    offset = v ? Number(v) : 0;
+    const n = v === null ? 0 : Number(v);
+    // A garbage value must not turn every timestamp into "Invalid Date": keep the last good offset.
+    if (Number.isFinite(n)) offset = n;
   };
   await refresh();
   const timer = setInterval(() => void refresh().catch(() => {}), pollMs);

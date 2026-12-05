@@ -36,4 +36,15 @@ describe("clock", () => {
     a.close();
     b.close();
   });
+
+  it("a garbage offset in Redis is ignored (keeps the last good offset), never an Invalid Date", async () => {
+    const clock = await createRedisClock(redis, 20);
+    await clock.setNow(new Date("2031-01-01T00:00:00Z"));
+    await redis.set("clock:offsetMs", "not-a-number");
+    await new Promise((r) => setTimeout(r, 80));
+    expect(Number.isNaN(clock.now().getTime())).toBe(false);
+    expect(clock.now().getUTCFullYear()).toBe(2031);
+    await clock.setNow(null);
+    clock.close();
+  });
 });
