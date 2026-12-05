@@ -1,0 +1,73 @@
+name: parikshahub
+
+x-node-defaults: &node
+  build: { context: ., dockerfile: docker/node.Dockerfile }
+  image: parikshahub-node
+  restart: unless-stopped
+  mem_limit: 256m
+  environment: &node-env
+    PG_URL_BASE: postgres://ph:ph@postgres:5432
+    REDIS_URL: redis://redis:6379
+    AMQP_URL: amqp://ph:ph@rabbitmq:5672
+    S3_ENDPOINT: http://s3:8333
+    S3_ACCESS_KEY: ph
+    S3_SECRET_KEY: ph
+    LOG_LEVEL: info
+  depends_on: &node-deps
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    rabbitmq: { condition: service_healthy }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: ph, POSTGRES_PASSWORD: ph, POSTGRES_DB: ph }
+    command: ["postgres", "-c", "max_connections=300"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports: ["5432:5432"]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ph -d ph"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment: { RABBITMQ_DEFAULT_USER: ph, RABBITMQ_DEFAULT_PASS: ph }
+    ports: ["5672:5672", "15672:15672"]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  s3:
+    # SeaweedFS: S3-compatible object store (MinIO stopped publishing public images).
+    image: chrislusf/seaweedfs:latest
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-volume.max=0", "-master.volumeSizeLimitMB=256"]
+    volumes: [s3data:/data]
+    ports: ["8333:8333"]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status && wget -q -O /dev/null http://127.0.0.1:8333/status"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
+  s3data:
