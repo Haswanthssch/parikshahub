@@ -16,6 +16,9 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 | H1 | Results read model + publication minute | S12, I6 | High | done (R1) |
 | H2 | Notifications + SMS/WhatsApp simulators | S13, I9 | High | todo |
 | H3 | Objections + refunds (O1) | S9, I1 | High | done |
+| H1 | Results read model + publication minute | S12, I6 | High | todo |
+| H2 | Notifications + SMS/WhatsApp simulators | S13, I9 | High | done (N1) |
+| H3 | Objections + refunds | S9, I1 | High | todo |
 | H4 | Corrupt sheet → DLQ + alert | S16 | High | done (alert row) |
 | H5 | Centre cancellation | S3 | High | todo |
 | H6 | ~~Deployment~~ (dropped by Algohire), local k6 load test, operations doc, role UI | — | High | todo |
@@ -109,6 +112,12 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - scoring files objections (one per candidate and question, only against provisional key v1 while it is the latest) and decides per question; payment takes ₹100 per objection through the same gateway flow and refunds upheld ones exactly once (refund unique per attempt, `refundId` at the gateway)
   - pure `nextStatus()` with a property test; a DB property test (random interleavings of duplicated payments and repeated decisions, 25 runs) on a scratch DB; payment integration test (duplicate callback, triple `objection.upheld` → one refund)
   - invariant 1 checker now covers objections; scenario 9 in the runner (`--size`, default 1200); e2e `objections.test.ts` (not yet run by the author: needs the stack)
+- N1 notifications (2026-12-05):
+  - `notification` service (API 4007, worker 4027) and SMS (4102) / WhatsApp (4103) vendor simulators with rate, silent drop, late receipts, down, and a per-message ledger
+  - WhatsApp first (500/s, a setting), SMS fallback (100/s) through Redis token buckets; a sweeper on the settable clock waits for `publishAt` and falls back when no receipt came within the timeout
+  - unique (candidate, campaign, channel) row whose id is the vendor idempotency key; idempotent receipts
+  - consumes `result.published.v1` (contract in events.md); `POST /admin/notifications/campaigns` starts one directly
+  - property test of `nextStep` (2,000 runs, mutation check), integration test with in-process simulators (WhatsApp down, SMS dropping: everyone reached, 0 duplicates); e2e for compose written, not yet run
 
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.

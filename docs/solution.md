@@ -143,7 +143,7 @@ The long forms are in `docs/adr/`.
 | 10 | Revised key: 3 answers changed, 1 dropped; re-score, re-normalise, explain | **pass** | e2e, runner 10 (each candidate's trace lists the changed questions) |
 | 11 | Scoring worker crashes while re-scoring 3 lakh sheets | **pass** | Measured: 3 lakh scored with a SIGKILL in 94 s, a revised key for 1 lakh re-scored and re-normalised in 53 s, DLQs empty. Runner 11 (crash switch and SIGKILL). |
 | 12 | Results live at the minute; lookups survive scoring down | not yet | planned (R1) |
-| 13 | 9 lakh SMS at 100/s, 2% dropped | not yet | planned (N1) |
+| 13 | 9 lakh SMS at 100/s, 2% dropped | built (N1) | WhatsApp first at 500/s, SMS fallback; property test of the decision, integration test (WhatsApp down, SMS dropping: everyone reached, 0 duplicates). e2e `tests/e2e/notifications.test.ts` awaits a compose run. See learn/09. |
 | 14 | Corrected revision, a department down for a day | not yet | likely cut |
 | 15 | Late, out-of-order attendance | not yet | likely cut |
 | 16 | Corrupt sheet does not block, someone is told | **pass** | Decoded with a CRC; corrupt sheets become an alert row and never retry forever. Runner 10 and 11. |
