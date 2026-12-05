@@ -14,7 +14,7 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 | C6 | Seeded scenario runner + invariant checker | all | Critical | done |
 | C7 | README, solution, openapi, events docs | — | Critical | solution.md done (D1); rest in D2 |
 | H1 | Results read model + publication minute | S12, I6 | High | todo |
-| H2 | Notifications + SMS/WhatsApp simulators | S13, I9 | High | todo |
+| H2 | Notifications + SMS/WhatsApp simulators | S13, I9 | High | done (N1) |
 | H3 | Objections + refunds | S9, I1 | High | todo |
 | H4 | Corrupt sheet → DLQ + alert | S16 | High | done (alert row) |
 | H5 | Centre cancellation | S3 | High | todo |
@@ -100,6 +100,13 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - the checker now proves exactly that nobody is dropped
   - ADR 0005 #7–10 record the shift split, fallback, WhatsApp rate and start time
 - D1 `docs/solution.md` written: minimum level complete.
+
+- N1 notifications (2026-12-05):
+  - `notification` service (API 4007, worker 4027) and SMS (4102) / WhatsApp (4103) vendor simulators with rate, silent drop, late receipts, down, and a per-message ledger
+  - WhatsApp first (500/s, a setting), SMS fallback (100/s) through Redis token buckets; a sweeper on the settable clock waits for `publishAt` and falls back when no receipt came within the timeout
+  - unique (candidate, campaign, channel) row whose id is the vendor idempotency key; idempotent receipts
+  - consumes `result.published.v1` (contract in events.md); `POST /admin/notifications/campaigns` starts one directly
+  - property test of `nextStep` (2,000 runs, mutation check), integration test with in-process simulators (WhatsApp down, SMS dropping: everyone reached, 0 duplicates); e2e for compose written, not yet run
 
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.

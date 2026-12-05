@@ -18,6 +18,8 @@ x-node-defaults: &node
     QR_SECRET: dev-qr-secret # local demo only; deployment sets a real secret
     REGISTRATION_URL: http://registration-api:4001
     SCAN_URL: http://scan-api:4004
+    RESULTS_URL: http://results-api:4006
+    NOTIFICATION_URL: http://notification-api:4007
   depends_on: &node-deps
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
@@ -128,6 +130,20 @@ services:
     ports: ["4004:4004"]
     healthcheck: *http-health
 
+  notification-api:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/notification/src/main.ts"]
+    environment: { <<: *node-env, PORT: "4007" }
+    ports: ["4007:4007"]
+    healthcheck: *http-health
+
+  notification-worker:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/notification/src/worker.ts"]
+    # Demo timing: production would wait about 10 minutes (600000) for a delivery receipt.
+    environment: { <<: *node-env, PORT: "4027", SIM_SMS_URL: "http://simulators:4102", SIM_WA_URL: "http://simulators:4103", NOTIFY_RECEIPT_TIMEOUT_MS: "15000" }
+    healthcheck: *http-health
+
   payment-api:
     <<: *node
     command: ["node", "--import", "tsx", "services/payment/src/main.ts"]
@@ -152,7 +168,7 @@ services:
   simulators:
     <<: *node
     command: ["node", "--import", "tsx", "simulators/src/main.ts"]
-    ports: ["127.0.0.1:4100:4100", "127.0.0.1:4101:4101"] # simulator controls (/sim/*, /hub/*) must never be public
+    ports: ["127.0.0.1:4100:4100", "127.0.0.1:4101:4101", "127.0.0.1:4102:4102", "127.0.0.1:4103:4103"] # simulator controls (/sim/*, /hub/*) must never be public
     depends_on: {}
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4100/health"]
@@ -177,6 +193,9 @@ services:
       ADMITCARD_URL: http://admitcard-api:4003
       SIM_HUB_URL: http://simulators:4101
       SCORING_URL: http://scoring-api:4005
+      NOTIFICATION_URL: http://notification-api:4007
+      SIM_SMS_URL: http://simulators:4102
+      SIM_WA_URL: http://simulators:4103
     depends_on:
       <<: *node-deps
       registration-api: { condition: service_healthy }
@@ -200,6 +219,9 @@ services:
       SCORING_URL: http://scoring-api:4005
       SIM_GATEWAY_URL: http://simulators:4100
       SIM_HUB_URL: http://simulators:4101
+      NOTIFICATION_URL: http://notification-api:4007
+      SIM_SMS_URL: http://simulators:4102
+      SIM_WA_URL: http://simulators:4103
     depends_on: *node-deps
 
 volumes:

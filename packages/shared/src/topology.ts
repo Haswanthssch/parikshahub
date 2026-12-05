@@ -17,4 +17,8 @@ export const TOPOLOGY: QueueSpec[] = [
   { queue: "scoring.sheet-received", bindings: ["sheet.received.v1"] },
   { queue: "scoring.key-published", bindings: ["answer-key.published.v1"] },
   { queue: "scoring.rescore", bindings: ["scoring.rescore-requested.v1"] },
+  { queue: "notification.result-published", bindings: ["result.published.v1"] },
+  { queue: "notification.campaign", bindings: ["notification.campaign-requested.v1"] },
+  // Short tiers: a throttled or refused chunk waits seconds, not minutes, before its next try.
+  { queue: "notification.send", bindings: ["notification.send-requested.v1"], retryTiersMs: [1_000, 2_000, 5_000, 10_000, 30_000] },
 ];

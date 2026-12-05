@@ -107,6 +107,22 @@ Delivery rules:
 - **Payload:** `{ exam, normalisationVersion, keyVersions, candidates }`
 - **Consumers:** results (R1).
 
+### `result.published.v1` (contract with results, R1)
+- **Producer:** results, when a revision of an exam's results is scheduled for publication.
+- **Payload:** `{ exam: string, revision: int, publishAt: ISO-8601, reason: string }`
+- **Consumers:** `notification.result-published` (notification worker, inbox-idempotent). It creates campaign `result:<exam>:<revision>` (a duplicate is a no-op) and emits `notification.campaign-requested.v1`. Nothing is sent before `publishAt` (settable clock).
+- Notification then pages candidates from results: `GET /internal/results/:exam/revisions/:revision/candidates?after=<id>&limit=<n>` → `{ candidateIds: string[], next: string | null }`.
+
+### `notification.campaign-requested.v1`
+- **Producer:** notification, with a new campaign that has no candidate list yet.
+- **Payload:** `{ key }`
+- **Consumers:** `notification.campaign` (worker, prefetch 1). Pages candidate ids into `recipients`; the cursor is committed with each page, so a crash resumes.
+
+### `notification.send-requested.v1`
+- **Producer:** notification's sweeper, in the same transaction as the message rows it queues.
+- **Payload:** `{ campaignKey, channel: "whatsapp" | "sms", messageIds: uuid[≤100] }`
+- **Consumers:** `notification.send` (worker, prefetch 8, retry tiers 1, 2, 5, 10, 30 s, max 20 attempts). Each message takes a token from the channel's Redis bucket and goes to the vendor with its id as the idempotency key. The job is retried while any message is still `queued` (throttled, or refused fewer than 3 times).
+
 ## Unrouted events
 - The `ph.events` exchange has the alternate exchange `ph.unrouted` (fanout) → queue `ph.unrouted`, max length 100,000, oldest dropped first.
 - An event no queue is bound to lands there instead of being dropped, for example a new version nobody consumes yet.
@@ -116,6 +132,10 @@ Delivery rules:
 - The previous error is kept in the header `x-redriven-after`.
 
 ## Webhooks received
+### Vendor delivery receipt `POST /vendor/receipts/:channel` (notification)
+- `channel` is `whatsapp` or `sms`. Body: `{ id: uuid, status: "delivered" }`, where `id` is the idempotency key we sent.
+- Idempotent: `200 {applied: true}` the first time, `{applied: false}` after. Not signed yet (a real vendor's signature would be checked).
+
 ### Gateway callback `POST /gateway/callback` (payment)
 - Body: `{ attemptId, gatewayTxnId, status: success|failed|pending, amountPaise }`
 - Header `x-gateway-signature` = hex HMAC-SHA256(`GATEWAY_SECRET`, raw body), compared in constant time.
