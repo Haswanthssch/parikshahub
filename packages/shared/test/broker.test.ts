@@ -126,4 +126,19 @@ describe("broker", () => {
     expect(order).toEqual(["B", "A"]);
     expect(type).toBeTruthy();
   });
+
+  it("an event no queue is bound to is kept in ph.unrouted, not silently dropped", async () => {
+    const e = makeEvent({ type: `nobody.listens.${randomUUID().slice(0, 8)}`, version: 2, aggregateId: "x", producer: "test", payload: {} });
+    await broker.publish(e);
+    const c = await connect(AMQP_URL);
+    const ch = await c.createChannel();
+    let found = false;
+    for (let i = 0; i < 100 && !found; i++) {
+      const m = await ch.get("ph.unrouted", { noAck: false });
+      if (!m) { await new Promise((r) => setTimeout(r, 50)); continue; }
+      if (m.properties.messageId === e.eventId) { found = true; ch.ack(m); } else ch.nack(m, false, true);
+    }
+    await c.close();
+    expect(found).toBe(true);
+  });
 });

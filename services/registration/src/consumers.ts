@@ -11,6 +11,9 @@ export async function startConsumers(broker: Broker, db: Db) {
     const p = FeeSettledV1.safeParse(e.payload);
     if (!p.success) throw new PoisonMessageError(`bad fee.settled.v1 payload: ${p.error.message}`);
     // Setting true is naturally idempotent and order-independent.
-    await tx.update(applications).set({ feeSettled: true }).where(eq(applications.id, p.data.applicantId));
+    const done = await tx.update(applications).set({ feeSettled: true }).where(eq(applications.id, p.data.applicantId)).returning({ id: applications.id });
+    // Not here yet (event overtook the application, or a replay): retry with back-off instead of
+    // recording it as handled and losing it. The inbox row rolls back with this throw.
+    if (!done.length) throw new Error(`application ${p.data.applicantId} not found yet`);
   }));
 }

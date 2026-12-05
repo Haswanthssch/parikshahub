@@ -8,6 +8,8 @@ import { withTimeout } from "./timeout.js";
 import { TRACE_HEADER, runWithTrace } from "./trace.js";
 
 export const EXCHANGE = "ph.events";
+/** Events no queue is bound to (e.g. a new version nobody consumes yet) land here instead of vanishing. */
+export const UNROUTED = "ph.unrouted";
 const DEFAULT_TIERS = [1_000, 5_000, 30_000, 120_000];
 
 export type Handler = (e: EventEnvelope) => Promise<void>;
@@ -61,7 +63,10 @@ export async function connectBroker(
     if (!closing) { log.fatal("amqp connection lost"); onConnectionLost(); }
   });
   const pub = await conn.createConfirmChannel();
-  await pub.assertExchange(EXCHANGE, "topic", { durable: true });
+  await pub.assertExchange(UNROUTED, "fanout", { durable: true });
+  await pub.assertQueue(UNROUTED, { durable: true });
+  await pub.bindQueue(UNROUTED, UNROUTED, "");
+  await pub.assertExchange(EXCHANGE, "topic", { durable: true, alternateExchange: UNROUTED });
   const tiersByQueue = new Map<string, number[]>();
 
   const broker: Broker = {
