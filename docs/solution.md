@@ -139,35 +139,36 @@ The long forms are in `docs/adr/`.
 | 6 | Thousands poll card status during generation | **pass** | e2e test: 500 concurrent polls, all 200, each with a queue position |
 | 7 | Hub upload breaks and resumes; another uploads twice | **pass** | property test (invariant 4, 60 random action sequences, a mutation check), e2e, runner 7 |
 | 8 | 3,000 unreadable sheets go to review | **pass** (at the sizes run) | Review queue; normalisation refuses while reviews are open (runner 10 and 11) |
-| 9 | 12,000 objections, upheld ones refunded once | not yet | planned (O1) |
+| 9 | 12,000 objections, upheld ones refunded once | **pass** (at 1,200) | ₹100 per objection through the same gateway flow; decided per question; refund unique per attempt. Property tests, e2e, runner 9 with gateway timeouts and duplicate callbacks: 1,200 charged once each, 360 upheld refunded once each, 840 rejected not refunded. |
 | 10 | Revised key: 3 answers changed, 1 dropped; re-score, re-normalise, explain | **pass** | e2e, runner 10 (each candidate's trace lists the changed questions) |
 | 11 | Scoring worker crashes while re-scoring 3 lakh sheets | **pass** | Measured: 3 lakh scored with a SIGKILL in 94 s, a revised key for 1 lakh re-scored and re-normalised in 53 s, DLQs empty. Runner 11 (crash switch and SIGKILL). |
-| 12 | Results live at the minute; lookups survive scoring down | not yet | planned (R1) |
-| 13 | 9 lakh SMS at 100/s, 2% dropped | not yet | planned (N1) |
+| 12 | Results live at the minute; lookups survive scoring down | **pass** | Visibility from the settable clock; Redis read model with DB fallback. Runner 12: with scoring-api and scoring-worker stopped, 5,000/5,000 lookups at the minute (p50 83-90 ms, p95 192-611 ms on a laptop). e2e `results.test.ts`. |
+| 13 | 9 lakh SMS at 100/s, 2% dropped | **pass** (at 1,500) | Runner 13: WhatsApp down, all 1,500 sent by SMS at 100/s, 33 silently dropped, found by missing receipts and reached on WhatsApp once it was back; 0 duplicates in either vendor ledger. Property test of the channel decision; e2e. |
 | 14 | Corrected revision, a department down for a day | not yet | likely cut |
 | 15 | Late, out-of-order attendance | not yet | likely cut |
 | 16 | Corrupt sheet does not block, someone is told | **pass** | Decoded with a CRC; corrupt sheets become an alert row and never retry forever. Runner 10 and 11. |
 | 17 | Event shape change, old and new side by side | partial | Envelopes carry a `version` and routing keys are `<type>.v<n>`; no second version exists yet |
-| 18 | Merit list rebuilt from history | not yet | planned (R1) |
+| 18 | Merit list rebuilt from history | **pass** | Total merit order (property test); rebuild recomputes from scoring's immutable normalisation and compares hashes. Runner 12/18: 3,000 rows deleted, rebuilt, identical hash. |
 
 ### Invariants
 
 | # | Holds? | How it is checked |
 |---|---|---|
-| 1 | fee part: yes; objection part: not built | property test; checker compares the gateway's ledger with payment's DB |
+| 1 | yes (fees and objections) | property test; checker compares the gateway's ledger with payment's DB |
 | 2 | yes | DB CHECK constraints, property test, checker (each run's capacity snapshot, ground and scribe limits) |
 | 3 | yes | property test (shuffle invariance), output hash on every run, checker (everyone settled before a run is seated or listed unallocated) |
 | 4 | yes | property test with a mutation check; checker cross-counts scan and scoring |
 | 5 | yes | checker: every normalised mark links to a score, key version, normalisation and the sheet image scan holds |
-| 6, 7 | not built yet | R1 |
+| 6, 7 | yes | gate tests; e2e; checker: keys final before the request, no newer normalisation, every mark in the list, early lookups probed; revision sequence, reasons, merit hash unchanged (a planted silent change made it FAIL) |
 | 8 | admit cards: yes | e2e plus checker (random sample of replaced cards through the public QR endpoint, with a positive control) |
-| 9 | not built yet | N1 |
+| 9 | yes | unique (candidate, notification, channel); checker: settled campaigns fully reached, vendor ledgers show no repeat delivery per channel |
 | 10 | not built yet | A1 (auth); the QR endpoint already reveals nothing personal |
 
 ## 7. Known bugs and limitations
 
 - **No authentication yet**, so `/admin/*` is open (A1 is next after results). Invariant 10 is not enforced until then.
-- **Results, notifications, objections and centre cancellation are not built yet** (see section 6).
+- **Centre cancellation (3), department notifications (14), late attendance (15) and event versioning side by side (17) are not built yet** (see section 6).
+- Notification addresses are the candidate id (no real contact data); vendor receipts are not signed.
 - **The gateway simulator keeps its ledger in memory.** A restart empties it, and the checker then says the gateway side is unchecked.
 - **End-to-end throughput is ~500 applicants/s locally**, because each consumed message is one DB transaction. A full 9 lakh seed takes about 30 min on a laptop, so the end-to-end runs used 2 lakh; the pure allocator was measured at 9 lakh.
 - **The admit card release counter (`generated`) undercounts after a crash.** The exact checks use `card_requests`.

@@ -49,6 +49,17 @@ svc.app.get("/hub/batches/:batchId", async (req, res) => {
   res.json(await batchStatus(d, SheetId.parse(req.params.batchId)));
 });
 
+// Service to service (results' publication gate): is every declared sheet of the exam held, with no conflicts?
+svc.app.get("/internal/scan/exams/:exam/completeness", async (req, res) => {
+  const exam = z.string().regex(/^[\w.-]{1,40}$/).parse(req.params.exam);
+  const { rows } = await svc.db.execute<{ declared: number; missing: number; conflicts: number }>(sql`
+    select count(*)::int as declared,
+      count(*) filter (where s.sheet_id is null)::int as missing,
+      count(*) filter (where s.sheet_id is not null and s.batch_id <> bs.batch_id and s.sha256 <> bs.sha256)::int as conflicts
+    from batches b join batch_sheets bs on bs.batch_id = b.id left join sheets s on s.sheet_id = bs.sheet_id where b.exam = ${exam}`);
+  res.json({ exam, ...rows[0] });
+});
+
 svc.app.get("/admin/scan/stats", async (_req, res) => {
   const { rows } = await svc.db.execute(sql`
     select (select coalesce(sum(declared), 0)::int from batches) as declared,

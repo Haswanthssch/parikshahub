@@ -1,13 +1,15 @@
 import { PoisonMessageError } from "@ph/shared";
 import { z } from "zod";
 import { bootScoring } from "./deps.js";
+import { onObjectionPaid } from "./objections.js";
 import { onKeyPublished, onSheetReceived, rescoreChunk } from "./scoring.js";
 
 /**
  * Scoring worker (scale with --scale scoring-worker=N). Consumes:
  * - scoring.sheet-received: read marks, score, set aside corrupt or unreadable sheets;
  * - scoring.key-published: turn a key version into re-score chunk jobs;
- * - scoring.rescore: score a chunk against a key version (idempotent), then normalise when nothing is pending.
+ * - scoring.rescore: score a chunk against a key version (idempotent), then normalise when nothing is pending;
+ * - scoring.objection-paid: an objection's fee is settled (applies its question's decision if already made).
  */
 const { svc, deps } = await bootScoring("scoring-worker", Number(process.env.PORT ?? 4025));
 const FAULT = "faults:scoring-worker:crashAfter";
@@ -43,5 +45,8 @@ await svc.broker.consume("scoring.rescore", async (e) => {
   const made = await rescoreChunk(deps, p.exam, p.shift, p.keyVersion, p.sheetIds, p.chunk);
   svc.log.info({ exam: p.exam, shift: p.shift, keyVersion: p.keyVersion, sheets: p.sheetIds.length, made }, "re-score chunk done");
 }, { prefetch: 4, handlerTimeoutMs: 10 * 60_000 });
+
+const ObjectionPaid = z.object({ objectionId: z.uuid(), attemptId: z.uuid() });
+await svc.broker.consume("scoring.objection-paid", async (e) => onObjectionPaid(deps, parse(ObjectionPaid, e.payload, "objection-fee.settled")));
 
 svc.listen();

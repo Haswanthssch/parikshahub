@@ -43,8 +43,8 @@ Delivery rules:
 - **Consumers:** `registration.fee-settled` (registration) sets `applications.fee_settled = true`. Naturally idempotent.
 
 ### `payment.refund-requested.v1`
-- **Producer:** payment, when a second successful charge is detected for an applicant who already paid.
-- **Payload:** `{ refundId: uuid, attemptId: uuid, applicantId: uuid, amountPaise: int, reason: "duplicate_charge" }`
+- **Producer:** payment, when a second successful charge is detected for an applicant who already paid, or when an objection is upheld (`objection.upheld.v1`).
+- **Payload:** `{ refundId: uuid, attemptId: uuid, applicantId: uuid, amountPaise: int, reason: "duplicate_charge" | "objection_upheld" }`. For an objection fee `applicantId` is the objection id.
 - **Consumers:** `payment.refund-worker` (payment refund worker).
   - It calls the gateway `POST /refunds` with `refundId` as the idempotency key; a gateway error or timeout → broker retry tiers.
   - It moves the refund `requested → refunded` once.
@@ -107,6 +107,34 @@ Delivery rules:
 - **Payload:** `{ exam, normalisationVersion, keyVersions, candidates }`
 - **Consumers:** results (R1).
 
+### `objection.filed.v1`
+- **Producer:** scoring (`POST /objections`), in the same transaction as the objection row. Once per objection: filing again returns the same one and emits nothing.
+- **Payload:** `{ objectionId: uuid, candidateId, exam, shift, question }`
+- **Consumer:** `payment.objection-filed` (payment, inbox). Opens the objection's fee account: purpose `objection`, keyed by the objection id, 10000 paise (₹100), `awaiting_payment`. Paid through `POST /objection-fees/:objectionId/pay`, the same gateway flow as the exam fee.
+
+### `objection-fee.settled.v1`
+- **Producer:** payment, when an objection fee's attempt becomes its one successful payment (instead of `fee.settled.v1`).
+- **Payload:** `{ objectionId: uuid, attemptId: uuid, amountPaise: int }`
+- **Consumer:** `scoring.objection-paid` (scoring worker). Moves the objection `awaiting_payment → paid`; if its question was already decided, applies that decision at once. Redelivery-safe (only an unpaid objection changes).
+
+### `objection.upheld.v1`
+- **Producer:** scoring, once per objection, when a paid objection becomes `upheld` (`POST /admin/objections/decisions`, or a payment arriving after the question was upheld).
+- **Payload:** `{ objectionId: uuid, candidateId, exam, shift, question, attemptId: uuid }`
+- **Consumer:** `payment.objection-upheld` (payment, inbox). Inserts one refund for the objection's successful attempt (unique per attempt, reason `objection_upheld`) and emits `payment.refund-requested.v1`; the refund worker pays it back once. A rejected objection emits nothing.
+### `result.published.v1` (contract with results, R1)
+- **Producer:** results, when a revision of an exam's results is scheduled for publication.
+- **Payload:** `{ exam: string, revision: int, publishAt: ISO-8601, reason: string }`
+- **Consumers:** `notification.result-published` (notification worker, inbox-idempotent). It creates campaign `result:<exam>:<revision>` (a duplicate is a no-op) and emits `notification.campaign-requested.v1`. Nothing is sent before `publishAt` (settable clock).
+- Notification then pages candidates from results: `GET /internal/results/:exam/revisions/:revision/candidates?after=<id>&limit=<n>` → `{ candidateIds: string[], next: string | null }`.
+### `notification.campaign-requested.v1`
+- **Producer:** notification, with a new campaign that has no candidate list yet.
+- **Payload:** `{ key }`
+- **Consumers:** `notification.campaign` (worker, prefetch 1). Pages candidate ids into `recipients`; the cursor is committed with each page, so a crash resumes.
+### `notification.send-requested.v1`
+- **Producer:** notification's sweeper, in the same transaction as the message rows it queues.
+- **Payload:** `{ campaignKey, channel: "whatsapp" | "sms", messageIds: uuid[≤100] }`
+- **Consumers:** `notification.send` (worker, prefetch 8, retry tiers 1, 2, 5, 10, 30 s, max 20 attempts). Each message takes a token from the channel's Redis bucket and goes to the vendor with its id as the idempotency key. The job is retried while any message is still `queued` (throttled, or refused fewer than 3 times).
+
 ## Unrouted events
 - The `ph.events` exchange has the alternate exchange `ph.unrouted` (fanout) → queue `ph.unrouted`, max length 100,000, oldest dropped first.
 - An event no queue is bound to lands there instead of being dropped, for example a new version nobody consumes yet.
@@ -116,7 +144,18 @@ Delivery rules:
 - The previous error is kept in the header `x-redriven-after`.
 
 ## Webhooks received
+### Vendor delivery receipt `POST /vendor/receipts/:channel` (notification)
+- `channel` is `whatsapp` or `sms`. Body: `{ id: uuid, status: "delivered" }`, where `id` is the idempotency key we sent.
+- Idempotent: `200 {applied: true}` the first time, `{applied: false}` after. Not signed yet (a real vendor's signature would be checked).
+
 ### Gateway callback `POST /gateway/callback` (payment)
 - Body: `{ attemptId, gatewayTxnId, status: success|failed|pending, amountPaise }`
 - Header `x-gateway-signature` = hex HMAC-SHA256(`GATEWAY_SECRET`, raw body), compared in constant time.
 - Responses: 401 bad signature · 404 unknown attempt · 422 amount mismatch · 200 applied or duplicate.
+
+## Results (R1)
+| Event | Producer | Consumers (queue) | Payload | Notes |
+|---|---|---|---|---|
+| `results.build-requested.v1` | results | results-worker (`results.build`, prefetch 1) | `{exam, revision, mode: "build" \| "rebuild"}` | Build: merit list from the normalisation version, one transaction, then Redis. Rebuild: recompute and compare with the published hash. Retries, then DLQ. |
+| `result.published.v1` | results | notification (`notification.result-published`) | `{exam, revision, publishAt, reason}` | Emitted when the revision is ready, before its minute. Consumers must not act before `publishAt` (settable clock). |
+

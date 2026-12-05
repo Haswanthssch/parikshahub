@@ -11,6 +11,8 @@ export const answerKeys = pgTable("answer_keys", {
   answers: jsonb("answers").$type<Key>().notNull(),
   reason: text("reason").notNull(),
   publishedAt: timestamp("published_at", { withTimezone: true }).notNull(),
+  /** Experts mark a key version final once objections are settled; results publish only from final keys. */
+  finalisedAt: timestamp("finalised_at", { withTimezone: true }),
 }, (t) => [primaryKey({ columns: [t.exam, t.shift, t.version] })]);
 
 /** One row per sheet (latest version from scan). marks = what scoring uses: machine-read, or a reviewer's. */
@@ -96,3 +98,31 @@ export const alerts = pgTable("alerts", {
   detail: text("detail").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
 }, (t) => [index("alerts_exam").on(t.exam), uniqueIndex("alerts_once").on(t.sheetId, t.sheetVersion, t.kind)]);
+
+/**
+ * Answer key objections (block O1). One per (candidate, exam, shift, question): filing again returns it.
+ * The ₹100 fee lives in payment (fee account keyed by this id); attemptId is the payment that settled it.
+ */
+export const objections = pgTable("objections", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  candidateId: text("candidate_id").notNull(),
+  exam: text("exam").notNull(),
+  shift: integer("shift").notNull(),
+  question: integer("question").notNull(),
+  keyVersion: integer("key_version").notNull(),
+  claim: text("claim").notNull(),
+  status: text("status").$type<"awaiting_payment" | "paid" | "upheld" | "rejected">().notNull(),
+  attemptId: uuid("attempt_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  decidedAt: timestamp("decided_at", { withTimezone: true }),
+}, (t) => [uniqueIndex("objection_once").on(t.candidateId, t.exam, t.shift, t.question), index("objections_question").on(t.exam, t.shift, t.question, t.status)]);
+
+/** The experts' decision on one question. Made once; it applies to every paid objection on that question, now or later. */
+export const objectionDecisions = pgTable("objection_decisions", {
+  exam: text("exam").notNull(),
+  shift: integer("shift").notNull(),
+  question: integer("question").notNull(),
+  outcome: text("outcome").$type<"upheld" | "rejected">().notNull(),
+  reason: text("reason").notNull(),
+  decidedAt: timestamp("decided_at", { withTimezone: true }).notNull(),
+}, (t) => [primaryKey({ columns: [t.exam, t.shift, t.question] })]);

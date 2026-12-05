@@ -24,6 +24,14 @@ export function internalRoutes(app: Express, db: Db) {
     res.json({ applicantIds, next: applicantIds.length === q.limit ? applicantIds.at(-1) : null });
   });
 
+  /** Date of birth for merit tie-breaks (results). Unknown ids are simply absent. */
+  app.post("/internal/applicants/dob", async (req, res) => {
+    const b = z.object({ ids: z.array(z.string().max(100)).max(20_000) }).parse(req.body);
+    const ids = b.ids.filter((id) => z.uuid().safeParse(id).success);
+    const rows = ids.length ? await db.select({ id: applications.id, dob: applications.dob }).from(applications).where(inArray(applications.id, ids)) : [];
+    res.json({ dobs: rows });
+  });
+
   /** Everything an admit card needs, for a batch of applicants in one run. */
   app.post("/internal/admit-data", async (req, res) => {
     const b = z.object({ runId: z.uuid(), applicantIds: z.array(z.uuid()).min(1).max(1000) }).parse(req.body);

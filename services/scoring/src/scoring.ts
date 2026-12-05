@@ -183,8 +183,21 @@ export async function maybeNormalise(d: Deps, exam: string, o: { retryIfBusy?: b
 }
 const BUSY = "normalisation in progress";
 
+/** What a normalisation of the exam would be computed from right now, and its hash (the publication gate re-checks it). */
+export async function examInputs(q: Q, exam: string, keys?: Map<number, number>) {
+  keys ??= await currentKeys(q, exam);
+  const { rows } = await q.execute<{ sheet_id: string; sheet_version: number; candidate_id: string; shift: number; key_version: number; raw: number; wrong: number }>(sql`
+    select s.sheet_id, s.sheet_version, s.candidate_id, s.shift, c.key_version, c.raw, c.wrong from sheets s
+    join scores c on c.sheet_id = s.sheet_id and c.sheet_version = s.sheet_version
+      and c.key_version = (select max(version) from answer_keys k where k.exam = s.exam and k.shift = s.shift)
+    where s.exam = ${exam} and s.status = 'read' order by s.sheet_id`);
+  const keyVersions = Object.fromEntries([...keys].map(([s, v]) => [String(s), v]));
+  const inputsHash = createHash("sha256").update(JSON.stringify([keyVersions, rows.map((r) => [r.sheet_id, r.sheet_version, r.raw])])).digest("hex");
+  return { rows, keyVersions, inputsHash };
+}
+
 /** Current key version per shift of an exam. */
-async function currentKeys(q: Q, exam: string) {
+export async function currentKeys(q: Q, exam: string) {
   const { rows } = await q.execute<{ shift: number; version: number }>(sql`
     select distinct on (shift) shift, version from answer_keys where exam = ${exam} order by shift, version desc`);
   return new Map(rows.map((r) => [Number(r.shift), Number(r.version)]));
@@ -219,19 +232,13 @@ export async function normaliseExam(d: Deps, exam: string) {
     for (const r of noKey) if (!keys.has(Number(r.shift))) throw new HttpError(409, `shift ${r.shift} has no answer key`);
     const pending = await pendingScores(tx, exam);
     if (pending > 0) throw new HttpError(409, `re-scoring in progress: ${pending} sheet(s) not yet scored against the current key`);
-    const { rows } = await tx.execute<{ sheet_id: string; sheet_version: number; candidate_id: string; shift: number; key_version: number; raw: number; wrong: number }>(sql`
-      select s.sheet_id, s.sheet_version, s.candidate_id, s.shift, c.key_version, c.raw, c.wrong from sheets s
-      join scores c on c.sheet_id = s.sheet_id and c.sheet_version = s.sheet_version
-        and c.key_version = (select max(version) from answer_keys k where k.exam = s.exam and k.shift = s.shift)
-      where s.exam = ${exam} and s.status = 'read' order by s.sheet_id`);
+    const { rows, keyVersions, inputsHash } = await examInputs(tx, exam, keys);
     if (!rows.length) throw new HttpError(409, "no scored sheets");
     const seen = new Set<string>();
     for (const r of rows) {
       if (seen.has(r.candidate_id)) throw new HttpError(409, `candidate ${r.candidate_id} has more than one sheet; resolve before normalising`);
       seen.add(r.candidate_id);
     }
-    const keyVersions = Object.fromEntries([...keys].map(([s, v]) => [String(s), v]));
-    const inputsHash = createHash("sha256").update(JSON.stringify([keyVersions, rows.map((r) => [r.sheet_id, r.sheet_version, r.raw])])).digest("hex");
     const [last] = await tx.select().from(normalisations).where(eq(normalisations.exam, exam)).orderBy(desc(normalisations.version)).limit(1);
     const sample = { candidateId: rows[0]!.candidate_id };
     if (last?.inputsHash === inputsHash) return { version: last.version, created: false, sample };

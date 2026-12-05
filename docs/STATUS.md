@@ -13,8 +13,11 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 | C5 | Answer keys, scoring, normalisation, rescore | S10, S11, I5 | Critical | done |
 | C6 | Seeded scenario runner + invariant checker | all | Critical | done |
 | C7 | README, solution, openapi, events docs | — | Critical | solution.md done (D1); rest in D2 |
-| H1 | Results read model + publication minute | S12, I6 | High | todo |
+| H1 | Results read model + publication minute | S12, I6 | High | done (R1) |
 | H2 | Notifications + SMS/WhatsApp simulators | S13, I9 | High | todo |
+| H3 | Objections + refunds (O1) | S9, I1 | High | done |
+| H1 | Results read model + publication minute | S12, I6 | High | todo |
+| H2 | Notifications + SMS/WhatsApp simulators | S13, I9 | High | done (N1) |
 | H3 | Objections + refunds | S9, I1 | High | todo |
 | H4 | Corrupt sheet → DLQ + alert | S16 | High | done (alert row) |
 | H5 | Centre cancellation | S3 | High | todo |
@@ -100,6 +103,21 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - the checker now proves exactly that nobody is dropped
   - ADR 0005 #7–10 record the shift split, fallback, WhatsApp rate and start time
 - D1 `docs/solution.md` written: minimum level complete.
+
+- R1 results (2026-12-05):
+  - `results` service and worker: publication gate (scan complete, keys final and latest, nothing pending, fresh inputs hash), the announced minute on the settable clock, numbered revisions with reasons and history, Redis read model with database fallback, rebuild from history
+  - runner 12 (+18): 5,000/5,000 lookups at the minute with scoring stopped (p50 90 ms, p95 192 ms); deleted merit list rebuilt with the identical hash
+  - checker I6 and I7 added; a planted silent change made I7 FAIL
+- O1 answer key objections (2026-12-05), see `docs/learn/10-objections.md`:
+  - scoring files objections (one per candidate and question, only against provisional key v1 while it is the latest) and decides per question; payment takes ₹100 per objection through the same gateway flow and refunds upheld ones exactly once (refund unique per attempt, `refundId` at the gateway)
+  - pure `nextStatus()` with a property test; a DB property test (random interleavings of duplicated payments and repeated decisions, 25 runs) on a scratch DB; payment integration test (duplicate callback, triple `objection.upheld` → one refund)
+  - invariant 1 checker now covers objections; scenario 9 in the runner (`--size`, default 1200); e2e `objections.test.ts` (not yet run by the author: needs the stack)
+- N1 notifications (2026-12-05):
+  - `notification` service (API 4007, worker 4027) and SMS (4102) / WhatsApp (4103) vendor simulators with rate, silent drop, late receipts, down, and a per-message ledger
+  - WhatsApp first (500/s, a setting), SMS fallback (100/s) through Redis token buckets; a sweeper on the settable clock waits for `publishAt` and falls back when no receipt came within the timeout
+  - unique (candidate, campaign, channel) row whose id is the vendor idempotency key; idempotent receipts
+  - consumes `result.published.v1` (contract in events.md); `POST /admin/notifications/campaigns` starts one directly
+  - property test of `nextStep` (2,000 runs, mutation check), integration test with in-process simulators (WhatsApp down, SMS dropping: everyone reached, 0 duplicates); e2e for compose written, not yet run
 
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.
