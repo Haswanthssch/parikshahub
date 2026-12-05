@@ -21,7 +21,7 @@ describe("C5: scoring (scenarios 8, 10, 11, 16; invariant 5)", () => {
     }
     // 3 shifts × 40 sheets; every 10th sheet has a smudged mark, every 17th file is corrupt.
     for (const shift of [1, 2, 3]) {
-      const r = await http("POST", `${HUB}/hub/upload`, { hubId: exam, batchId: `${exam}-s${shift}`, shift, sheets: 40, seed: shift, unreadableEvery: 10, corruptEvery: 17 });
+      const r = await http("POST", `${HUB}/hub/upload`, { exam, hubId: `hub-${shift}`, batchId: `${exam}-s${shift}`, shift, sheets: 40, seed: shift, unreadableEvery: 10, corruptEvery: 17 });
       expect(r.json.errors).toEqual([]);
     }
     const stats = () => http("GET", S(`/admin/scoring/exams/${exam}`)).then((r) => r.json);

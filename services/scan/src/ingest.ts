@@ -7,11 +7,11 @@ export interface Deps { db: Db; clock: Clock; objects: ObjectStore }
 export type ManifestSheet = { sheetId: string; sha256: string };
 
 /** Declare a batch's manifest. Idempotent; a different manifest under the same id is refused. */
-export async function declareBatch(d: Deps, batchId: string, hubId: string, shift: number, list: ManifestSheet[]) {
+export async function declareBatch(d: Deps, batchId: string, hubId: string, shift: number, list: ManifestSheet[], exam = "pariksha-2026") {
   const sorted = [...list].sort((a, b) => (a.sheetId < b.sheetId ? -1 : 1));
-  const manifestSha = createHash("sha256").update(`${hubId}|${shift}|${sorted.map((s) => `${s.sheetId}:${s.sha256}`).join(",")}`).digest("hex");
+  const manifestSha = createHash("sha256").update(`${exam}|${hubId}|${shift}|${sorted.map((s) => `${s.sheetId}:${s.sha256}`).join(",")}`).digest("hex");
   return d.db.transaction(async (tx) => {
-    const [created] = await tx.insert(batches).values({ id: batchId, hubId, shift, manifestSha, declared: list.length, declaredAt: d.clock.now() })
+    const [created] = await tx.insert(batches).values({ id: batchId, exam, hubId, shift, manifestSha, declared: list.length, declaredAt: d.clock.now() })
       .onConflictDoNothing().returning();
     if (!created) {
       const [b] = await tx.select().from(batches).where(eq(batches.id, batchId));
@@ -50,7 +50,7 @@ export async function receiveSheet(d: Deps, batchId: string, sheetId: string, bo
   await d.objects.put(objectKey, body, "image/png"); // content-addressed: a retried or concurrent put writes identical bytes
   return d.db.transaction(async (tx) => {
     const [row] = await tx.insert(sheets).values({
-      sheetId, batchId, hubId: b.hubId, shift: b.shift, sha256: sha, objectKey, receivedAt: d.clock.now(),
+      sheetId, batchId, exam: b.exam, hubId: b.hubId, shift: b.shift, sha256: sha, objectKey, receivedAt: d.clock.now(),
     }).onConflictDoNothing().returning();
     if (!row) {
       // A concurrent upload of this sheet won: only "duplicate" if it holds the same bytes.
@@ -59,7 +59,7 @@ export async function receiveSheet(d: Deps, batchId: string, sheetId: string, bo
     }
     await appendOutbox(tx, makeEvent({
       type: "sheet.received", version: 1, aggregateId: sheetId, producer: "scan",
-      payload: { sheetId, sheetVersion: 1, batchId, hubId: b.hubId, shift: b.shift, objectKey, sha256: sha },
+      payload: { sheetId, sheetVersion: 1, exam: b.exam, batchId, hubId: b.hubId, shift: b.shift, objectKey, sha256: sha },
     }, d.clock));
     return { duplicate: false };
   });
@@ -86,7 +86,7 @@ export async function replaceSheet(d: Deps, sheetId: string, body: Buffer, reaso
     await tx.insert(sheetReplacements).values({ sheetId, version, previousSha256: cur!.sha256, sha256: sha, reason, replacedAt: d.clock.now() });
     await appendOutbox(tx, makeEvent({
       type: "sheet.received", version: 1, aggregateId: sheetId, producer: "scan",
-      payload: { sheetId, sheetVersion: version, batchId: cur!.batchId, hubId: cur!.hubId, shift: cur!.shift, objectKey, sha256: sha },
+      payload: { sheetId, sheetVersion: version, exam: cur!.exam, batchId: cur!.batchId, hubId: cur!.hubId, shift: cur!.shift, objectKey, sha256: sha },
     }, d.clock));
     return { sheetVersion: version, replaced: true };
   });

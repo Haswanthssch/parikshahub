@@ -15,6 +15,13 @@
       "when": 1796469878954,
       "tag": "0001_sad_avengers",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796471215181,
+      "tag": "0002_charming_sphinx",
+      "breakpoints": true
     }
   ]
 }

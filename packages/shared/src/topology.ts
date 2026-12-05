@@ -14,4 +14,7 @@ export const TOPOLOGY: QueueSpec[] = [
   // Priority queue: bulk chunks at 1, a single reissued card at 10 (it overtakes the bulk run).
   { queue: "admitcard.generate", bindings: ["admitcard.generate-requested.v1"], maxPriority: 10 },
   { queue: "admitcard.photo-updated", bindings: ["candidate.photo-updated.v1"] },
+  { queue: "scoring.sheet-received", bindings: ["sheet.received.v1"] },
+  { queue: "scoring.key-published", bindings: ["answer-key.published.v1"] },
+  { queue: "scoring.rescore", bindings: ["scoring.rescore-requested.v1"] },
 ];
