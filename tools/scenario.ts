@@ -334,8 +334,8 @@ async function s13(c: Ctx) {
     must((await http("POST", N("/admin/notifications/campaigns"), { key, exam: c.ns, revision: 1, candidateIds: ids })).status === 201, `campaign ${key} started`);
     await eventually(async () => { const s = (await http("GET", N(`/admin/notifications/campaigns/${key}`))).json; return s.channels.sms.sent + s.channels.sms.delivered === n && s; }, 600_000, "everyone sent by SMS");
     must(true, `all ${n} sent by SMS in ${((Date.now() - t0) / 1000).toFixed(1)} s (vendor limit 100/s)`);
-    const ledger = (await http("GET", `${URL.sms}/sim/ledger?to=${ids.slice(0, 2000).join(",")}`)).json.messages as { dropped: boolean }[];
-    const dropped = ledger.filter((m) => m.dropped).length;
+    let dropped = 0; // the ledger filter goes in the URL: 100 ids per request
+    for (let i = 0; i < n; i += 100) dropped += ((await http("GET", `${URL.sms}/sim/ledger?to=${ids.slice(i, i + 100).join(",")}`)).json.messages as { dropped: boolean }[]).filter((m) => m.dropped).length;
     must(dropped > 0, `the SMS vendor silently dropped ${dropped} (accepted, never delivered, no receipt)`);
     await http("POST", `${URL.wa}/sim/faults`, { down: false });
     log("WhatsApp back up");
