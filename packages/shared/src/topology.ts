@@ -9,4 +9,5 @@ export const TOPOLOGY: QueueSpec[] = [
   { queue: "payment.application-submitted", bindings: ["application.submitted.v1"] },
   { queue: "registration.fee-settled", bindings: ["fee.settled.v1"] },
   { queue: "payment.refund-worker", bindings: ["payment.refund-requested.v1"] },
+  { queue: "registration.allocation-worker", bindings: ["allocation.run-requested.v1"] },
 ];

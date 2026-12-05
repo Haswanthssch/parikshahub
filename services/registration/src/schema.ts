@@ -1,4 +1,5 @@
-import { boolean, date, pgTable, smallint, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, check, date, index, integer, pgTable, primaryKey, smallint, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 export { inbox, outbox } from "@ph/shared/tables";
 
@@ -14,4 +15,75 @@ export const applications = pgTable("applications", {
   feeWaiver: boolean("fee_waiver").notNull(),
   /** Set when payment announces fee.settled (paid or waived). Only settled applicants get a seat. */
   feeSettled: boolean("fee_settled").notNull().default(false),
-});
+}, (t) => [index("applications_settled").on(t.feeSettled)]);
+
+export const centres = pgTable(
+  "centres",
+  {
+    code: text("code").primaryKey(),
+    district: smallint("district").notNull(),
+    seatsPerShift: integer("seats_per_shift").notNull(),
+    groundSeatsPerShift: integer("ground_seats_per_shift").notNull(),
+    scribeSlotsPerShift: integer("scribe_slots_per_shift").notNull(),
+    status: text("status").notNull().default("active"),
+  },
+  (t) => [
+    check("centre_status_valid", sql`${t.status} in ('active', 'cancelled')`),
+    check("centre_ground_within_seats", sql`${t.groundSeatsPerShift} between 0 and ${t.seatsPerShift}`),
+    check("centre_scribe_non_negative", sql`${t.scribeSlotsPerShift} >= 0`),
+  ],
+);
+
+/** One allocation computation. Rows are immutable once completed; the latest completed run is current. */
+export const allocationRuns = pgTable(
+  "allocation_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    status: text("status").notNull(),
+    inputHash: text("input_hash"),
+    outputHash: text("output_hash"),
+    allocated: integer("allocated"),
+    unallocated: integer("unallocated"),
+    outsidePreference: integer("outside_preference"),
+    requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    error: text("error"),
+  },
+  (t) => [check("run_status_valid", sql`${t.status} in ('requested', 'completed', 'failed')`)],
+);
+
+/** Exactly one seat per applicant per run (primary key). */
+export const allocations = pgTable(
+  "allocations",
+  {
+    runId: uuid("run_id").notNull(),
+    applicantId: uuid("applicant_id").notNull(),
+    centreCode: text("centre_code").notNull(),
+    shift: smallint("shift").notNull(),
+    seatType: text("seat_type").notNull(),
+    outsidePreference: boolean("outside_preference").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.runId, t.applicantId] }), index("allocations_by_centre").on(t.runId, t.centreCode, t.shift)],
+);
+
+/** Per (run, centre, shift) usage. The CHECKs make an overfilled seat plan impossible to commit (invariant 2). */
+export const seatUsage = pgTable(
+  "seat_usage",
+  {
+    runId: uuid("run_id").notNull(),
+    centreCode: text("centre_code").notNull(),
+    shift: smallint("shift").notNull(),
+    used: integer("used").notNull(),
+    capacity: integer("capacity").notNull(),
+    groundUsed: integer("ground_used").notNull(),
+    groundCapacity: integer("ground_capacity").notNull(),
+    scribeUsed: integer("scribe_used").notNull(),
+    scribeCapacity: integer("scribe_capacity").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.runId, t.centreCode, t.shift] }),
+    check("seat_usage_within_capacity", sql`${t.used} <= ${t.capacity}`),
+    check("seat_usage_ground_within_capacity", sql`${t.groundUsed} <= ${t.groundCapacity}`),
+    check("seat_usage_scribe_within_capacity", sql`${t.scribeUsed} <= ${t.scribeCapacity}`),
+  ],
+);

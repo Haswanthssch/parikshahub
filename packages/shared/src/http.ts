@@ -38,3 +38,4 @@ export function errorHandler(log: Logger): ErrorRequestHandler {
     res.status(500).json({ error: "internal error", traceId });
   };
 }
+export type { Express, Request, Response } from "express";
