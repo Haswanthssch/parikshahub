@@ -68,6 +68,15 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - Postgres restarted → no restarts, next request 201
   - pipeline ~500 applicants/s end to end
 
+- C3 admit cards (2026-12-05):
+  - new `admitcard` service and worker; photo upload in registration
+  - priority queue for urgent reissues; card id derived from its inputs; QR verify
+  - Clean container suite 97/97, twice.
+- Manual, 2 lakh (2026-12-05):
+  - allocation of 206,031: worker killed at +3 s → 0 rows; completed on attempt 2, 0 violations; rerun hash identical; heap 123 MB
+  - admit card release of 206,031 with 4 workers: one worker crashed by the fault switch (after upload, before commit), one SIGKILLed
+    → 206,031 valid cards, 0 missing, 0 duplicates, all DLQs empty; ~200 cards/s (≈17 min)
+
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.
 - Local S3 gateway is anonymous; deployment must configure identities.
@@ -84,3 +93,6 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 - `run-attempts.test.ts` commits a real run in the live registration DB (it becomes the latest run). Harmless for the suite; the scenario runner will use its own data.
 - No periodic cross-service check that every paid fee is `fee_settled` in registration. DLQ plus redrive cover lost messages today.
 - The refund sweeper re-publishes with a fresh trace id (applySignal keeps the original).
+- The admit card release progress counter (`generated`) is approximate: it undercounts after a crash (205,555 shown vs 206,031 real). The exact checks use `card_requests`.
+- Allocation is not yet frozen after a release (ADR 0005 decision 4); comes with scenario 3.
+- `/internal/*` routes on registration are reachable on the API port locally; the deployment proxy must not expose them.

@@ -11,6 +11,8 @@ export interface EventEnvelope<T = unknown> {
   causationId: string | null;
   aggregateId: string;
   producer: string;
+  /** Optional broker priority (0-10) for priority queues: urgent work overtakes bulk work. */
+  priority?: number;
   payload: T;
 }
 
@@ -20,7 +22,7 @@ export class PoisonMessageError extends Error {
 }
 
 export function makeEvent<T>(
-  p: { type: string; version: number; aggregateId: string; payload: T; producer: string; causationId?: string | null },
+  p: { type: string; version: number; aggregateId: string; payload: T; producer: string; causationId?: string | null; priority?: number },
   clock: Clock = systemClock,
 ): EventEnvelope<T> {
   return {
@@ -32,6 +34,7 @@ export function makeEvent<T>(
     causationId: p.causationId ?? null,
     aggregateId: p.aggregateId,
     producer: p.producer,
+    ...(p.priority !== undefined ? { priority: p.priority } : {}),
     payload: p.payload,
   };
 }

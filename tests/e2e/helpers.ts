@@ -64,3 +64,6 @@ export const gwLedger = async (attemptIds: string[]) => {
   const all = await Promise.all(attemptIds.map((id) => http("GET", `${GW}/sim/ledger?attemptId=${id}`)));
   return { charges: all.flatMap((r) => r.json.charges), refunds: all.flatMap((r) => r.json.refunds) };
 };
+
+// Smallest valid PNG (1x1 pixel).
+export const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");

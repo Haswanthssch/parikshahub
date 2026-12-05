@@ -66,6 +66,27 @@ Delivery rules:
 - **Payload:** `{ runId, inputHash, outputHash, allocated, unallocated, outsidePreference }`
 - **Consumers:** none yet (admit card generation, C3).
 
+### `candidate.photo-updated.v1`
+- **Producer:** registration (`PUT /applications/:id/photo`), in the same transaction as the new `photo_version`.
+- **Payload:** `{ applicantId, photoVersion, photoKey }`. The image itself is in S3 at `photoKey`.
+- **Consumers:** `admitcard.photo-updated` (idempotent). If the candidate's card is already released, it requests an urgent regeneration.
+
+### `admitcard.release-requested.v1`
+- **Producer:** admitcard (`POST /admin/admit-cards/releases`).
+- **Payload:** `{ releaseId, runId }`
+- **Consumers:** `admitcard.release` (worker, prefetch 1). Pages through the run's applicants (10,000 per page) from registration's internal API and turns them into card requests and chunk jobs. The cursor is committed with each page, so a crash resumes.
+
+### `admitcard.generate-requested.v1`
+- **Producer:** admitcard: the release consumer (bulk chunks of 500, priority 1) and the photo-updated consumer (one candidate, priority 10).
+- **Payload:** `{ releaseId?, runId, applicantIds: uuid[], urgent? }`. The envelope's optional `priority` becomes the AMQP priority.
+- **Consumers:** `admitcard.generate`, a **priority queue** (`x-max-priority 10`). Workers use prefetch 1, so an urgent job is the next message any worker takes, ahead of queued bulk chunks.
+- **Idempotency:** a card's id is derived from its inputs (`applicant, run, centre, shift, seat type, photo version`). A redelivered chunk skips committed cards. A crash between the S3 upload and the commit re-uploads the same object key and commits once. An advisory lock per applicant serialises an urgent and a bulk job for the same candidate. A card with an older photo never replaces a newer one.
+
+### `admitcard.issued.v1`
+- **Producer:** admitcard worker, in the card's commit transaction.
+- **Payload:** `{ applicantId, cardId, version, replacedCardId }`
+- **Consumers:** none yet. Notifications (H2) will tell the candidate a reissued card is ready.
+
 ## Unrouted events
 - The `ph.events` exchange has the alternate exchange `ph.unrouted` (fanout) → queue `ph.unrouted`, max length 100,000, oldest dropped first.
 - An event no queue is bound to lands there instead of being dropped, for example a new version nobody consumes yet.

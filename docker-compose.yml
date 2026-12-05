@@ -15,6 +15,8 @@ x-node-defaults: &node
     LOG_LEVEL: info
     GATEWAY_URL: http://simulators:4100
     GATEWAY_SECRET: dev-gateway-secret # local demo only; deployment sets a real secret
+    QR_SECRET: dev-qr-secret # local demo only; deployment sets a real secret
+    REGISTRATION_URL: http://registration-api:4001
   depends_on: &node-deps
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
@@ -91,6 +93,20 @@ services:
     mem_limit: 2g
     healthcheck: *http-health
 
+  admitcard-api:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/admitcard/src/main.ts"]
+    environment: { <<: *node-env, PORT: "4003", PUBLIC_URL: "http://localhost:4003" }
+    ports: ["4003:4003"]
+    healthcheck: *http-health
+
+  admitcard-worker:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/admitcard/src/worker.ts"]
+    environment: { <<: *node-env, PORT: "4023", PUBLIC_URL: "http://localhost:4003" }
+    mem_limit: 512m
+    healthcheck: *http-health
+
   payment-api:
     <<: *node
     command: ["node", "--import", "tsx", "services/payment/src/main.ts"]
@@ -137,6 +153,7 @@ services:
       PAYMENT_URL: http://payment-api:4002
       SIM_GATEWAY_URL: http://simulators:4100
       RABBIT_MGMT_URL: http://rabbitmq:15672
+      ADMITCARD_URL: http://admitcard-api:4003
     depends_on:
       <<: *node-deps
       registration-api: { condition: service_healthy }

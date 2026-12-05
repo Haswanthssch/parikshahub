@@ -39,3 +39,4 @@ export function errorHandler(log: Logger): ErrorRequestHandler {
   };
 }
 export type { Express, Request, Response } from "express";
+export { default as express } from "express";
