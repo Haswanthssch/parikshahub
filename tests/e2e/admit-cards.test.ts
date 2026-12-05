@@ -91,7 +91,8 @@ describe("C3: admit cards (scenarios 4, 5, 6; invariant 8)", () => {
       const runId = (await http("POST", `${REG}/admin/allocation/runs`, {})).json.runId;
       await eventually(async () => (await http("GET", `${REG}/admin/allocation/runs/${runId}`)).json.status === "completed", 120_000, "run");
       const releaseId = (await http("POST", `${ADMIT}/admin/admit-cards/releases`, { runId })).json.releaseId;
-      await eventually(async () => (await release(releaseId)).check?.queued === 0 && (await release(releaseId)).status === "enqueued", 400_000, "release done");
+      // One snapshot: enqueued (requests exist) and none still queued.
+      await eventually(async () => { const r = await release(releaseId); return r.status === "enqueued" && r.total > 0 && r.check?.queued === 0; }, 400_000, "release done");
       return { runId, releaseId };
     };
     const r1 = await runAndRelease();

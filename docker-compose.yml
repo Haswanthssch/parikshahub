@@ -17,6 +17,7 @@ x-node-defaults: &node
     GATEWAY_SECRET: dev-gateway-secret # local demo only; deployment sets a real secret
     QR_SECRET: dev-qr-secret # local demo only; deployment sets a real secret
     REGISTRATION_URL: http://registration-api:4001
+    SCAN_URL: http://scan-api:4004
   depends_on: &node-deps
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
@@ -107,6 +108,13 @@ services:
     mem_limit: 512m
     healthcheck: *http-health
 
+  scan-api:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/scan/src/main.ts"]
+    environment: { <<: *node-env, PORT: "4004" }
+    ports: ["4004:4004"]
+    healthcheck: *http-health
+
   payment-api:
     <<: *node
     command: ["node", "--import", "tsx", "services/payment/src/main.ts"]
@@ -131,7 +139,7 @@ services:
   simulators:
     <<: *node
     command: ["node", "--import", "tsx", "simulators/src/main.ts"]
-    ports: ["127.0.0.1:4100:4100"] # simulator controls (/sim/*) must never be public
+    ports: ["127.0.0.1:4100:4100", "127.0.0.1:4101:4101"] # simulator controls (/sim/*, /hub/*) must never be public
     depends_on: {}
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4100/health"]
@@ -154,6 +162,7 @@ services:
       SIM_GATEWAY_URL: http://simulators:4100
       RABBIT_MGMT_URL: http://rabbitmq:15672
       ADMITCARD_URL: http://admitcard-api:4003
+      SIM_HUB_URL: http://simulators:4101
     depends_on:
       <<: *node-deps
       registration-api: { condition: service_healthy }

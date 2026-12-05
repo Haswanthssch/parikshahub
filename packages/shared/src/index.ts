@@ -14,3 +14,4 @@ export * from "./topology.js";
 export * from "./hmac.js";
 export * from "./objects.js";
 export { Redis } from "ioredis";
+export * from "./sheet.js";

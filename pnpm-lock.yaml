@@ -121,6 +121,22 @@ importers:
         specifier: ^0.31.11
         version: 0.31.11
 
+  services/scan:
+    dependencies:
+      '@ph/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      drizzle-orm:
+        specifier: ^0.45.4
+        version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      drizzle-kit:
+        specifier: ^0.31.11
+        version: 0.31.11
+
   simulators:
     dependencies:
       '@ph/shared':

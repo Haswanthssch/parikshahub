@@ -78,6 +78,12 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
   - admit card release of 206,031 with 4 workers: one worker crashed by the fault switch (after upload, before commit), one SIGKILLed
     → 206,031 valid cards, 0 missing, 0 duplicates, all DLQs empty; ~200 cards/s (≈17 min)
 
+- C4 scan ingestion (2026-12-05):
+  - `scan` service with resumable sheet-level upload, manifest, dedup by sheet id, hash checks
+  - hub simulator (break, re-upload, unreadable, corrupt)
+  - property test for invariant 4 (60 random sequences) plus a mutation check
+  - ~210 sheets/s per hub
+
 ## Known issues / risks
 - On RabbitMQ connection loss every process exits and is restarted by Docker, so APIs are unavailable during a broker outage. Outbox rows are not lost. Fix: amqplib recovering connection.
 - Local S3 gateway is anonymous; deployment must configure identities.
