@@ -74,7 +74,8 @@ export function adminRoutes(app: Express, db: Db, clock: Clock) {
 
   app.post("/admin/allocation/runs", async (_req, res) => {
     const runId = await db.transaction(async (tx) => {
-      const [run] = await tx.insert(allocationRuns).values({ status: "requested", requestedAt: clock.now() }).returning();
+      const [run] = await tx.insert(allocationRuns).values({ status: "requested", requestedAt: clock.now(),
+        settledSeqAtRequest: sql`(select case when is_called then last_value else 0 end from fee_settled_seq)` }).returning();
       await appendOutbox(tx, makeEvent({
         type: "allocation.run-requested", version: 1, aggregateId: run!.id, producer: "registration", payload: { runId: run!.id },
       }, clock));

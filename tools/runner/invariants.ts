@@ -21,27 +21,38 @@ async function i1(): Promise<Check> {
   const over = [...net].filter(([, n]) => n > 1);
   const unknown = ledger.charges.filter((c) => !byId.has(c.attemptId)).length;
   // Our side: never two settled (paid) attempts kept for one fee.
-  const dbSide = await one<{ n: number }>("payment", `select count(*)::int n from (select applicant_id from payment_attempts
-    where purpose = 'exam_fee' and status = 'succeeded' group by applicant_id having count(*) -
-      (select count(*) from refunds r join payment_attempts p2 on p2.id = r.attempt_id where p2.applicant_id = payment_attempts.applicant_id and r.status = 'refunded') > 1) x`);
+  // Our side: per applicant, exam-fee money taken (succeeded or being refunded as a duplicate) minus refunds done.
+  const dbSide = await one<{ n: number }>("payment", `select count(*)::int n from (
+    select p.applicant_id from payment_attempts p where p.purpose = 'exam_fee' and p.status in ('succeeded', 'duplicate_refunding')
+    group by p.applicant_id having count(*) - (select count(*) from refunds r join payment_attempts p2 on p2.id = r.attempt_id
+      where p2.applicant_id = p.applicant_id and p2.purpose = 'exam_fee' and r.status = 'refunded') > 1) x`);
+  const succeeded = (await one<{ n: number }>("payment", `select count(*)::int n from payment_attempts where purpose = 'exam_fee' and status = 'succeeded'`)).n;
   const ok = !over.length && !unknown && dbSide.n === 0;
+  // The gateway ledger is in the simulator's memory: /sim/reset or a restart empties it.
+  const gwNote = ledger.charges.length === 0 && succeeded > 0 ? " (gateway ledger was reset: gateway side unchecked)" : "";
   return { invariant: "1 fee charged at most once", status: ok ? "PASS" : "FAIL",
-    detail: `${net.size} applicants charged at gateway; ${over.length} net >1; ${unknown} charges unknown to payment; ${dbSide.n} double-kept in payment DB (objection refunds: not built)` };
+    detail: `gateway: ${net.size} applicants charged, ${over.length} net >1, ${unknown} charges unknown to payment${gwNote}; payment DB: ${dbSide.n} applicants with >1 kept; objection refunds: N/A (not built)` };
 }
 
 async function i2(): Promise<Check> {
+  // Seats: against each run's own capacity snapshot (seat_usage), never the centre's current row.
   const bad = await rows("registration", `
-    select a.run_id, a.centre_code, a.shift, count(*) n, c.seats_per_shift cap,
-      count(*) filter (where a.seat_type = 'ground') g, c.ground_seats_per_shift gcap
-    from allocations a join centres c on c.code = a.centre_code
-    group by 1, 2, 3, c.seats_per_shift, c.ground_seats_per_shift
-    having count(*) > c.seats_per_shift or count(*) filter (where a.seat_type = 'ground') > c.ground_seats_per_shift`);
+    select a.run_id, a.centre_code, a.shift, count(*) n, u.capacity from allocations a
+    join seat_usage u on u.run_id = a.run_id and u.centre_code = a.centre_code and u.shift = a.shift
+    group by 1, 2, 3, u.capacity having count(*) > u.capacity`);
+  const noSnapshot = await one<{ n: number }>("registration", `select count(*)::int n from (select distinct a.run_id, a.centre_code, a.shift from allocations a
+    where not exists (select 1 from seat_usage u where u.run_id = a.run_id and u.centre_code = a.centre_code and u.shift = a.shift)) x`);
+  // Ground-floor seats and scribe slots: centres' current limits (no per-run snapshot of these).
+  const sub = await rows("registration", `
+    select a.run_id, a.centre_code, a.shift from allocations a join centres c on c.code = a.centre_code join applications p on p.id = a.applicant_id
+    group by 1, 2, 3, c.ground_seats_per_shift, c.scribe_slots_per_shift
+    having count(*) filter (where a.seat_type = 'ground') > c.ground_seats_per_shift or count(*) filter (where p.needs_scribe) > c.scribe_slots_per_shift`);
   const access = await one<{ n: number }>("registration", `
     select count(*)::int n from allocations a join applications p on p.id = a.applicant_id
     where (p.needs_ground_floor or p.needs_scribe) and a.seat_type <> 'ground'`);
   const runs = await one<{ n: number }>("registration", `select count(*)::int n from allocation_runs where status = 'completed'`);
-  return { invariant: "2 no centre/shift over capacity", status: bad.length || access.n ? "FAIL" : "PASS",
-    detail: `${runs.n} completed runs checked; ${bad.length} over-full centre-shifts; ${access.n} accessibility needs unmet` };
+  return { invariant: "2 no centre/shift over capacity", status: bad.length || noSnapshot.n || sub.length || access.n ? "FAIL" : "PASS",
+    detail: `${runs.n} completed runs; ${bad.length} over-full centre-shifts (vs run snapshot); ${noSnapshot.n} without a snapshot; ${sub.length} over ground/scribe limits; ${access.n} accessibility needs unmet` };
 }
 
 async function i3(): Promise<Check> {
@@ -50,32 +61,44 @@ async function i3(): Promise<Check> {
   const diverged = await rows("registration", `select input_hash, count(distinct output_hash) n from allocation_runs
     where status = 'completed' group by 1 having count(distinct output_hash) > 1`);
   // Everyone who was settled when the latest run read its input got exactly one seat or is counted unallocated.
-  const latest = await one<{ id: string; allocated: number; unallocated: number }>("registration",
-    `select id, allocated, unallocated from allocation_runs where status = 'completed' order by completion_seq desc nulls last limit 1`);
-  let seats = 0;
-  if (latest) seats = (await one<{ n: number }>("registration", `select count(*)::int n from allocations where run_id = $1`, [latest.id])).n;
-  const ok = dup.n === 0 && !diverged.length && (!latest || seats === latest.allocated);
+  const latest = await one<{ id: string; allocated: number; unallocated: number; seq: number | null }>("registration",
+    `select id, allocated, unallocated, settled_seq_at_request seq from allocation_runs where status = 'completed' order by completion_seq desc nulls last limit 1`);
+  let detail = "no completed run";
+  let ok = dup.n === 0 && !diverged.length;
+  if (latest) {
+    const seats = (await one<{ n: number }>("registration", `select count(*)::int n from allocations where run_id = $1`, [latest.id])).n;
+    const unsettled = (await one<{ n: number }>("registration", `select count(*)::int n from allocations a join applications p on p.id = a.applicant_id where a.run_id = $1 and not p.fee_settled`, [latest.id])).n;
+    // Everyone settled before the run was requested is in its input: seated, or one of its counted unallocated.
+    const left = latest.seq == null ? null : (await one<{ n: number }>("registration", `select count(*)::int n from applications p
+      where p.fee_settled and p.fee_settled_seq <= $2 and not exists (select 1 from allocations a where a.run_id = $1 and a.applicant_id = p.id)`, [latest.id, latest.seq])).n;
+    ok = ok && seats === latest.allocated && unsettled === 0 && (left == null || left <= latest.unallocated);
+    detail = `latest run: ${seats} seats (recorded ${latest.allocated}), ${unsettled} seated without a settled fee, ${left ?? "?"} settled-before-request applicants without a seat vs ${latest.unallocated} counted unallocated`;
+  }
   return { invariant: "3 one seat each; rerun identical", status: ok ? "PASS" : "FAIL",
-    detail: `${dup.n} applicants with >1 seat in a run; ${diverged.length} inputs with differing outputs; latest run seats ${seats} vs recorded ${latest?.allocated ?? "-"}` };
+    detail: `${dup.n} applicants with >1 seat in a run; ${diverged.length} inputs with differing outputs; ${detail}` };
 }
 
 async function i4(): Promise<Check> {
-  const scan = await rows<{ sheet_id: string; version: number; exam: string }>("scan", `select sheet_id, version, exam from sheets`);
+  const scan = await rows<{ sheet_id: string; version: number; exam: string; settled: boolean }>("scan",
+    `select sheet_id, version, exam, received_at < now() - interval '2 minutes' settled from sheets`);
   const events = await one<{ n: number; dup: number }>("scan", `
     select count(*)::int n, count(*) filter (where c > 1)::int dup from (
       select envelope->'payload'->>'sheetId' s, coalesce((envelope->'payload'->>'sheetVersion')::int, 1) v, count(*) c
       from outbox where routing_key = 'sheet.received.v1' group by 1, 2) x`);
   const unpublished = await one<{ n: number }>("scan", `select count(*)::int n from outbox where published_at is null and created_at < now() - interval '2 minutes'`);
   const scoring = new Map((await rows<{ sheet_id: string; sheet_version: number }>("scoring", `select sheet_id, sheet_version from sheets`)).map((r) => [r.sheet_id, r.sheet_version]));
-  const lost = scan.filter((s) => (scoring.get(s.sheet_id) ?? 0) < s.version);
-  const twice = await one<{ n: number }>("scoring", `select count(*)::int n from (select sheet_id, sheet_version, key_version from scores group by 1, 2, 3 having count(*) > 1) x`);
+  // Lost = scan has held it for over 2 minutes and scoring still has not got it (younger ones may be in flight).
+  const behind = scan.filter((s) => (scoring.get(s.sheet_id) ?? 0) < s.version);
+  const lost = behind.filter((s) => s.settled);
+  // Counted twice where it matters: one candidate or sheet appearing twice in one normalisation.
+  const twice = await one<{ n: number }>("scoring", `select count(*)::int n from (select exam, version, sheet_id from normalised_marks group by 1, 2, 3 having count(*) > 1) x`);
   const pending = await one<{ n: number }>("scoring", `
     select count(*)::int n from sheets s where s.status = 'read' and not exists (select 1 from scores c where c.sheet_id = s.sheet_id
       and c.sheet_version = s.sheet_version and c.key_version = (select max(version) from answer_keys k where k.exam = s.exam and k.shift = s.shift))
       and exists (select 1 from answer_keys k where k.exam = s.exam and k.shift = s.shift)`);
   const ok = !lost.length && events.dup === 0 && events.n === scan.length + (await one<{ n: number }>("scan", `select coalesce(sum(version - 1), 0)::int n from sheets`)).n && twice.n === 0;
   return { invariant: "4 no sheet lost or scored twice", status: ok ? "PASS" : "FAIL",
-    detail: `${scan.length} sheets held by scan; ${events.n} sheet.received (${events.dup} duplicated); ${lost.length} not (yet) in scoring${lost.length ? ` e.g. ${lost[0]!.sheet_id}` : ""}; ${twice.n} scored twice; ${pending.n} awaiting re-score; ${unpublished.n} stale unpublished events` };
+    detail: `${scan.length} sheets held by scan; ${events.n} sheet.received (${events.dup} duplicated); ${lost.length} lost (held >2 min, not in scoring)${lost.length ? ` e.g. ${lost[0]!.sheet_id}` : ""}, ${behind.length - lost.length} in flight; ${twice.n} sheets twice in one normalisation; info only: ${pending.n} awaiting re-score, ${unpublished.n} unpublished >2 min` };
 }
 
 async function i5(): Promise<Check> {
@@ -87,30 +110,34 @@ async function i5(): Promise<Check> {
     left join normalisations n on n.exam = m.exam and n.version = m.version
     left join scores c on c.sheet_id = m.sheet_id and c.sheet_version = m.sheet_version and c.key_version = m.key_version`);
   const keys = new Set((await rows<{ k: string }>("scan", `select sheet_id || ':' || object_key k from sheets`)).map((r) => r.k));
-  const images = await rows<{ k: string }>("scoring", `select distinct s.sheet_id || ':' || s.object_key k from normalised_marks m join sheets s on s.sheet_id = m.sheet_id`);
+  // Scoring keeps the current version's image key; check marks made from that version.
+  const images = await rows<{ k: string }>("scoring", `select distinct s.sheet_id || ':' || s.object_key k from normalised_marks m join sheets s on s.sheet_id = m.sheet_id and s.sheet_version = m.sheet_version`);
   const noImage = images.filter((r) => !keys.has(r.k)).length;
   return { invariant: "5 marks trace to image, key, normalisation", status: broken.n || noImage ? "FAIL" : "PASS",
     detail: `${broken.total} normalised marks; ${broken.n} with a broken link; ${noImage} whose sheet image is not the one scan holds` };
 }
 
 async function i8(): Promise<Check> {
-  const two = await one<{ n: number }>("admitcard", `select count(*)::int n from (select applicant_id from admit_cards where status = 'valid' group by 1 having count(*) > 1) x`);
   const rel = await one<{ missing: number; total: number }>("admitcard", `
     select count(*) filter (where c.id is null)::int missing, count(*)::int total from card_requests r
     join releases l on l.id = r.release_id and l.seq = (select max(seq) from releases where status = 'enqueued')
     left join admit_cards c on c.applicant_id = r.applicant_id and c.status = 'valid' and c.run_id = l.run_id
     where r.status = 'ready'`);
   // Replaced/revoked cards must verify as invalid through the public QR endpoint (sample).
-  const old = await rows<{ id: string }>("admitcard", `select id from admit_cards where status <> 'valid' order by created_at desc limit 20`);
+  const old = await rows<{ id: string }>("admitcard", `select id from admit_cards where status <> 'valid' order by random() limit 50`);
+  const [good] = await rows<{ id: string }>("admitcard", `select id from admit_cards where status = 'valid' order by random() limit 1`);
   const secret = process.env.QR_SECRET ?? "dev-qr-secret";
+  // Positive control: a valid card must verify as valid, or the checker's secret is wrong and "invalid" proves nothing.
+  const tok = (id: string) => `${id}.${createHmac("sha256", secret).update(id).digest("base64url").slice(0, 22)}`;
+  const control = good ? (await http("GET", `${URL.admit}/verify/${tok(good.id)}`)).json?.valid === true : true;
   let shownValid = 0;
   for (const c of old) {
     const token = `${c.id}.${createHmac("sha256", secret).update(c.id).digest("base64url").slice(0, 22)}`; // same as admitcard signToken
     const r = await http("GET", `${URL.admit}/verify/${token}`);
     if (r.json?.valid === true) shownValid++;
   }
-  return { invariant: "8 replaced cards invalid everywhere", status: two.n || shownValid || rel.missing ? "FAIL" : "PASS",
-    detail: `${two.n} applicants with >1 valid card; ${rel.missing}/${rel.total} ready requests of the latest release without a valid card; ${shownValid}/${old.length} replaced or revoked cards verified as valid` };
+  return { invariant: "8 replaced cards invalid everywhere", status: shownValid || rel.missing || !control ? "FAIL" : "PASS",
+    detail: `${rel.missing}/${rel.total} ready requests of the latest release without a valid card; ${shownValid}/${old.length} replaced or revoked cards (random sample) verified as valid; positive control ${control ? "ok" : "FAILED (QR secret mismatch?)"}; >1 valid card per candidate is impossible (DB index)` };
 }
 
 const notYet = (invariant: string, block: string): Check => ({ invariant, status: "N/A", detail: `not built yet (${block})` });

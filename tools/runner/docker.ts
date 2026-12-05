@@ -4,7 +4,7 @@ import { request } from "node:http";
  * Kill and start compose containers through the Docker Engine API, so the runner needs no docker CLI.
  * Inside compose the socket is mounted at /var/run/docker.sock; on a Windows host it is a named pipe.
  */
-const SOCKET = process.env.DOCKER_SOCKET ?? (process.platform === "win32" ? "\\.\pipe\docker_engine" : "/var/run/docker.sock");
+const SOCKET = process.env.DOCKER_SOCKET ?? (process.platform === "win32" ? String.raw`\\.\pipe\docker_engine` : "/var/run/docker.sock");
 const PROJECT = process.env.COMPOSE_PROJECT ?? "parikshahub";
 
 function api(method: string, path: string): Promise<any> {
@@ -31,6 +31,6 @@ export async function killAndRestart(service: string, downMs = 2000) {
   if (!list.length) throw new Error(`no containers for service ${service}`);
   for (const c of list) await api("POST", `/containers/${c.Id}/kill?signal=SIGKILL`).catch(() => {});
   await new Promise((r) => setTimeout(r, downMs));
-  for (const c of list) await api("POST", `/containers/${c.Id}/start`).catch(() => {}); // 304 if the restart policy already did
+  for (const c of list) await api("POST", `/containers/${c.Id}/start`); // 304 (already started by the restart policy) resolves
   return list.length;
 }

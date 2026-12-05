@@ -30,10 +30,13 @@ export async function http(method: string, url: string, body?: unknown, headers:
   return { status: r.status, json };
 }
 
+/** Thrown inside an eventually() condition to stop waiting at once (e.g. the run failed). */
+export class Fatal extends Error {}
+
 export async function eventually<T>(fn: () => Promise<T | undefined | false>, timeoutMs: number, what: string): Promise<T> {
   const end = Date.now() + timeoutMs;
   for (;;) {
-    const v = await fn().catch(() => undefined);
+    const v = await fn().catch((err) => { if (err instanceof Fatal) throw err; return undefined; });
     if (v) return v;
     if (Date.now() > end) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 1000));

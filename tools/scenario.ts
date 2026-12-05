@@ -9,7 +9,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
-import { closeAll, eventually, http, redis, rng, URL, uuidFrom } from "./runner/env.js";
+import { closeAll, eventually, Fatal, http, redis, rng, URL } from "./runner/env.js";
 import { killAndRestart } from "./runner/docker.js";
 import { checkInvariants, printChecks } from "./runner/invariants.js";
 
@@ -24,7 +24,8 @@ type Ctx = { seed: number; r: () => number; ns: string };
 
 /** Scenario 1: gateway times out, then sends success twice, one copy late. */
 async function s1(c: Ctx) {
-  const mobile = `${6 + (c.seed % 4)}${String(Math.floor(c.r() * 1e9)).padStart(9, "0")}`;
+  // Unique per run (candidates are unique by mobile), derived from the seed and the run namespace.
+  const mobile = `${6 + (c.seed % 4)}${String(Number.parseInt(createHash("sha256").update(c.ns).digest("hex").slice(0, 8), 16) % 1e9).padStart(9, "0")}`;
   const app = await http("POST", `${URL.reg}/applications`, {
     fullName: `Scenario One ${c.ns}`, mobile, dob: "1999-04-02", districtPrefs: [1 + (c.seed % 30), 2, 3], needsGroundFloor: false, needsScribe: false, feeWaiver: false,
   }, { "idempotency-key": `s1-${c.ns}` });
@@ -62,7 +63,7 @@ async function allocate(label: string) {
   const runId = (await http("POST", `${URL.reg}/admin/allocation/runs`, {})).json.runId as string;
   return { runId, wait: () => eventually(async () => {
     const r = (await http("GET", `${URL.reg}/admin/allocation/runs/${runId}`)).json;
-    if (r.status === "failed") throw new Error(`${label} failed: ${r.error}`);
+    if (r.status === "failed") throw new Fatal(`${label} failed: ${r.error}`);
     return r.status === "completed" && r;
   }, 600_000, `${label} to complete`) };
 }
@@ -74,9 +75,12 @@ async function s2(c: Ctx) {
   await runTool(["tools/seed.ts", "--applicants", String(n), "--seed", String(c.seed), "--registration", URL.reg]);
   const a = await allocate("allocation run 1");
   await sleep(300 + Math.floor(c.r() * 700));
-  log("fault: SIGKILL allocation-worker during the run");
+  const before = (await http("GET", `${URL.reg}/admin/allocation/runs/${a.runId}`)).json.status as string;
+  log(`fault: SIGKILL allocation-worker (run is ${before})`);
   await killAndRestart("allocation-worker");
   const r1 = await a.wait();
+  if (before === "completed") log("note: the run finished before the kill landed; use a larger --size to kill it mid-run");
+  else must(r1.attempts >= 2, `the killed run was redelivered and completed on attempt ${r1.attempts}`);
   must(r1.allocated > 0, `run 1 completed: ${r1.allocated} seated, ${r1.unallocated} unallocated, ${r1.outsidePreference} outside preference`);
   const b = await allocate("allocation run 2");
   const r2 = await b.wait();
@@ -91,17 +95,23 @@ async function s4(c: Ctx) {
   must([200, 202].includes(rel.status), `release requested for run ${runId}`);
   const releaseId = rel.json.releaseId as string;
   const crashAfter = 20 + Math.floor(c.r() * 60);
-  await redis.set("faults:admitcard-worker:crashAfter", String(crashAfter));
-  log(`fault: admit card worker crashes after its ${crashAfter}th card (after upload, before commit)`);
-  await sleep(4000 + Math.floor(c.r() * 4000));
-  log("fault: SIGKILL admitcard-worker");
-  await killAndRestart("admitcard-worker");
-  const done = await eventually(async () => {
-    const r = (await http("GET", `${URL.admit}/admin/admit-cards/releases/${releaseId}`)).json;
-    return r.status === "enqueued" && r.check?.queued === 0 && r;
-  }, 1_800_000, "release to finish");
-  must(done.check.missing === 0 && done.check.duplicates === 0, `release finished: ${done.total} cards, missing ${done.check.missing}, duplicates ${done.check.duplicates}`);
-  await redis.del("faults:admitcard-worker:crashAfter");
+  const crashes0 = Number(await redis.get("faults:admitcard-worker:crashes"));
+  try {
+    await redis.set("faults:admitcard-worker:crashAfter", String(crashAfter));
+    log(`fault: admit card worker crashes after its ${crashAfter}th card (after upload, before commit)`);
+    await sleep(4000 + Math.floor(c.r() * 4000));
+    const mid = (await http("GET", `${URL.admit}/admin/admit-cards/releases/${releaseId}`)).json;
+    log(`fault: SIGKILL admitcard-worker (release: ${mid.generated}/${mid.total} generated)`);
+    await killAndRestart("admitcard-worker");
+    const done = await eventually(async () => {
+      const r = (await http("GET", `${URL.admit}/admin/admit-cards/releases/${releaseId}`)).json;
+      return r.status === "enqueued" && r.check?.queued === 0 && r;
+    }, 1_800_000, "release to finish");
+    must(Number(await redis.get("faults:admitcard-worker:crashes")) > crashes0, "the crash switch fired during this release");
+    must(done.check.missing === 0 && done.check.duplicates === 0, `release finished: ${done.total} cards, missing ${done.check.missing}, duplicates ${done.check.duplicates}`);
+  } finally {
+    await redis.del("faults:admitcard-worker:crashAfter");
+  }
 }
 
 /** Scenario 7: an upload breaks halfway then resumes; another hub uploads the same batch twice. */
@@ -119,7 +129,11 @@ async function s7(c: Ctx) {
   const twice = await up({ exam: c.ns, hubId: "hub-12", batchId: b2, shift: 2, sheets: n, seed: c.seed + 1, force: true });
   must(twice.duplicates === n && twice.uploaded === 0, `hub-12 uploaded the same batch twice: ${twice.duplicates} duplicates, 0 new`);
   for (const b of [b1, b2]) { const s = await batch(b); must(s.received === n && !s.missing.length && !s.conflicts.length, `${b}: ${s.received}/${n} received, none missing`); }
-  await eventually(async () => (await http("GET", `${URL.scoring}/admin/scoring/exams/${c.ns}`)).json?.scored + 0 >= 0, 5000, "scoring reachable");
+  const held = await eventually(async () => {
+    const s = (await http("GET", `${URL.scoring}/admin/scoring/exams/${c.ns}`)).json;
+    return s && s.scored + s.needsReview + s.corrupt === 2 * n && s;
+  }, 120_000, "scoring to hold every sheet once");
+  must(true, `scoring holds all ${2 * n} sheets exactly once (${held.scored} read, ${held.needsReview} to review, ${held.corrupt} corrupt)`);
 }
 
 const keyFor = (shift: number) => Array.from({ length: 150 }, (_, i) => ({ accept: ["ABCD"[(i * 7 + shift) % 4]!] }));
@@ -151,12 +165,15 @@ async function s10(c: Ctx, crash = false) {
   const qs = new Set<number>(); while (qs.size < 4) qs.add(Math.floor(c.r() * 150));
   const [d, ...changed] = [...qs];
   const revised = keyFor(2).map((q, i) => (i === d ? { accept: [], dropped: true } : changed.includes(i) ? { accept: [q.accept[0] === "A" ? "B" : "A"] } : q));
+  const crashes0 = Number(await redis.get("faults:scoring-worker:crashes"));
   if (crash) await redis.set("faults:scoring-worker:crashAfter", String(100 + Math.floor(c.r() * 200)));
+  try {
   await http("POST", S("/admin/keys"), { exam: c.ns, shift: 2, answers: revised, reason: `objections upheld: q${changed.map((x) => x + 1).join(", q")} corrected, q${d! + 1} dropped` });
   log(`revised key for shift 2: q${changed.map((x) => x + 1).join(", q")} changed, q${d! + 1} dropped`);
   if (crash) {
-    await sleep(500 + Math.floor(c.r() * 1500));
-    log("fault: SIGKILL scoring-worker during the re-score (plus a crash switch after N sheets)");
+    await sleep(300 + Math.floor(c.r() * 700));
+    const mid = await stats();
+    log(`fault: SIGKILL scoring-worker during the re-score (${mid.rescore?.keyVersion === 2 ? `${mid.rescore.missing} of ${mid.rescore.total} still to score` : "re-score not started yet"}), plus a crash switch after N sheets`);
     await killAndRestart("scoring-worker");
   }
   const v2 = await eventually(async () => { const s = await stats(); return s.normalisationVersion > v1.normalisationVersion && s.rescore?.keyVersion === 2 && s; }, 900_000, "re-score and re-normalisation");
@@ -165,9 +182,8 @@ async function s10(c: Ctx, crash = false) {
   const why = (await http("GET", S(`/scoring/candidates/${cand}?exam=${c.ns}`))).json;
   must(why.current.keyVersion === 2 && why.changes.length === 4 && why.changes.some((x: { change: string }) => x.change === "dropped"),
     `candidate ${cand} sees why: ${why.changes.map((x: { question: number; change: string; before: number; after: number }) => `q${x.question} ${x.change} ${x.before}→${x.after}`).join("; ")}`);
-  if (crash) {
-    const crashes = Number(await redis.get("faults:scoring-worker:crashes"));
-    log(`scoring worker crash switch has fired ${crashes} time(s) in total`);
+  if (crash) must(Number(await redis.get("faults:scoring-worker:crashes")) > crashes0, "the scoring worker crash switch fired during this re-score");
+  } finally {
     await redis.del("faults:scoring-worker:crashAfter");
   }
 }

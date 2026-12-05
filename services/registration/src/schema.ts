@@ -20,6 +20,8 @@ export const applications = pgTable("applications", {
   feeWaiver: boolean("fee_waiver").notNull(),
   /** Set when payment announces fee.settled (paid or waived). Only settled applicants get a seat. */
   feeSettled: boolean("fee_settled").notNull().default(false),
+  /** Order of settlement (fee_settled_seq): lets an auditor tell who was settled before a run was requested. */
+  feeSettledSeq: bigint("fee_settled_seq", { mode: "number" }),
 }, (t) => [index("applications_settled").on(t.feeSettled)]);
 
 export const centres = pgTable(
@@ -41,6 +43,7 @@ export const centres = pgTable(
 
 /** Completion order of runs. Independent of the (settable) clock, so "latest run" can never go backwards. */
 export const allocationCompletionSeq = pgSequence("allocation_completion_seq");
+export const feeSettledSeq = pgSequence("fee_settled_seq");
 
 /** One allocation computation. Rows are immutable once completed; the latest completed run is current. */
 export const allocationRuns = pgTable(
@@ -59,6 +62,8 @@ export const allocationRuns = pgTable(
     /** Deliveries started. Counted before any work, so crash loops (e.g. OOM) also end. */
     attempts: integer("attempts").notNull().default(0),
     completionSeq: bigint("completion_seq", { mode: "number" }),
+    /** fee_settled_seq when the run was requested: everyone settled up to here must be in its input. */
+    settledSeqAtRequest: bigint("settled_seq_at_request", { mode: "number" }),
   },
   (t) => [check("run_status_valid", sql`${t.status} in ('requested', 'completed', 'failed')`)],
 );
