@@ -19,7 +19,8 @@ svc.app.put("/hub/batches/:batchId", async (req, res) => {
   const batchId = SheetId.parse(req.params.batchId);
   const b = z.object({
     hubId: z.string().min(1).max(40), shift: z.number().int().min(1).max(3),
-    sheets: z.array(z.object({ sheetId: SheetId, sha256: z.string().regex(/^[0-9a-f]{64}$/) })).min(1).max(20_000),
+    // 5,000 sheets per batch keeps a manifest under the 1 MB JSON limit; a hub sends a night as several batches.
+    sheets: z.array(z.object({ sheetId: SheetId, sha256: z.string().regex(/^[0-9a-f]{64}$/) })).min(1).max(5_000),
   }).parse(req.body);
   if (new Set(b.sheets.map((s) => s.sheetId)).size !== b.sheets.length) throw new HttpError(400, "duplicate sheet ids in manifest");
   const r = await declareBatch(d, batchId, b.hubId, b.shift, b.sheets);
