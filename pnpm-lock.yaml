@@ -42,9 +42,6 @@ importers:
         specifier: ^10.4.0
         version: 10.4.0
     devDependencies:
-      '@types/amqplib':
-        specifier: ^2.2.1
-        version: 2.2.1
       '@types/express':
         specifier: ^5.0.6
         version: 5.0.6
@@ -326,10 +323,6 @@ packages:
 
   '@rolldown/pluginutils@1.1.1':
     resolution: {integrity: sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA==}
-
-  '@types/amqplib@2.2.1':
-    resolution: {integrity: sha512-P/mqQzKg3EGkgYGlYCVxukVFbUUq9tQVMACF273hSzfdh2KLa2KswNSRz/TYUxeHUDWdXlEdImMpPEtkwbSHNQ==}
-    deprecated: This is a stub types definition. amqplib provides its own type definitions, so you do not need this installed.
 
   '@types/body-parser@2.2.0':
     resolution: {integrity: sha512-2xqOfKcCjEVvPzOqRa3Db4+CzY45+urO0ib+EvtV5G8z2SRhjVsEI8C6fXZjd0gLEszk27Z3UTpSgTI5Nh5QTg==}
@@ -1383,10 +1376,6 @@ snapshots:
     optional: true
 
   '@rolldown/pluginutils@1.1.1': {}
-
-  '@types/amqplib@2.2.1':
-    dependencies:
-      amqplib: 2.4.3
 
   '@types/body-parser@2.2.0':
     dependencies:
