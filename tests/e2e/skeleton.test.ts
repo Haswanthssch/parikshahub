@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { mobile } from "./helpers.js";
 
 const REG = process.env.REGISTRATION_URL ?? "http://localhost:4001";
 const PAY = process.env.PAYMENT_URL ?? "http://localhost:4002";
 
 const body = (over: Record<string, unknown> = {}) => ({
   fullName: "Test Candidate",
+  mobile: mobile(),
   dob: "2000-01-15",
   districtPrefs: [3, 7, 12],
   needsGroundFloor: false,
@@ -43,8 +45,9 @@ describe("walking skeleton: registration → outbox → RabbitMQ → payment inb
 
   it("idempotency-key: a retried POST returns the same application and one fee account", async () => {
     const key = randomUUID();
-    const a = await apply(body(), key);
-    const b = await apply(body(), key);
+    const req = body();
+    const a = await apply(req, key);
+    const b = await apply(req, key);
     expect(a.status).toBe(201);
     expect(b.status).toBe(200);
     expect(b.json.id).toBe(a.json.id);

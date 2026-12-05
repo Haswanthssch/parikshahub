@@ -7,6 +7,8 @@ export const applications = pgTable("applications", {
   id: uuid("id").primaryKey().defaultRandom(),
   idempotencyKey: text("idempotency_key").notNull().unique(),
   fullName: text("full_name").notNull(),
+  /** Identifies the candidate: one application per mobile number (unique index). */
+  mobile: text("mobile").notNull().unique(),
   dob: date("dob").notNull(),
   appliedAt: timestamp("applied_at", { withTimezone: true }).notNull(),
   districtPrefs: smallint("district_prefs").array().notNull(),

@@ -20,7 +20,7 @@ function env(name: string, fallback?: string): string {
  */
 export async function bootService(o: { name: string; database: string; migrationsFolder: string; port: number }) {
   const log = createLogger(o.name);
-  const { db, pool } = createDb(`${env("PG_URL_BASE", "postgres://ph:ph@localhost:5433")}/${o.database}`);
+  const { db, pool } = createDb(`${env("PG_URL_BASE", "postgres://ph:ph@localhost:5433")}/${o.database}`, Number(env("PG_POOL_MAX", "20")));
   await migrateWithLock(db, o.migrationsFolder);
   const redis = new Redis(env("REDIS_URL", "redis://localhost:6379"));
   const clock = await createRedisClock(redis);

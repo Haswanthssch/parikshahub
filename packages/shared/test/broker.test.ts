@@ -132,11 +132,13 @@ describe("broker", () => {
     await broker.publish(e);
     const c = await connect(AMQP_URL);
     const ch = await c.createChannel();
+    // Other unconsumed events may be queued ahead of ours: hold them unacked while scanning
+    // (closing the channel returns them), so the scan moves forward through the queue.
     let found = false;
-    for (let i = 0; i < 100 && !found; i++) {
+    for (let idle = 0; idle < 40 && !found;) {
       const m = await ch.get("ph.unrouted", { noAck: false });
-      if (!m) { await new Promise((r) => setTimeout(r, 50)); continue; }
-      if (m.properties.messageId === e.eventId) { found = true; ch.ack(m); } else ch.nack(m, false, true);
+      if (!m) { idle++; await new Promise((r) => setTimeout(r, 50)); continue; }
+      if (m.properties.messageId === e.eventId) { found = true; ch.ack(m); }
     }
     await c.close();
     expect(found).toBe(true);

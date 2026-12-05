@@ -64,7 +64,8 @@ export async function connectBroker(
   });
   const pub = await conn.createConfirmChannel();
   await pub.assertExchange(UNROUTED, "fanout", { durable: true });
-  await pub.assertQueue(UNROUTED, { durable: true });
+  // Bounded so events nobody consumes yet cannot fill the disk; oldest are dropped first.
+  await pub.assertQueue(UNROUTED, { durable: true, arguments: { "x-max-length": 100_000 } });
   await pub.bindQueue(UNROUTED, UNROUTED, "");
   await pub.assertExchange(EXCHANGE, "topic", { durable: true, alternateExchange: UNROUTED });
   const tiersByQueue = new Map<string, number[]>();
@@ -109,7 +110,7 @@ export async function connectBroker(
       const maxAttempts = o.maxAttempts ?? tiers.length + 1;
       const ch = await conn.createConfirmChannel();
       // prefetch = back-pressure: at most this many unacked messages in flight per consumer.
-      await ch.prefetch(o.prefetch ?? 10);
+      await ch.prefetch(o.prefetch ?? 32);
       const handlerTimeoutMs = o.handlerTimeoutMs ?? 60_000;
 
       // A forward to a missing queue is unroutable: RabbitMQ returns it (mandatory) and then

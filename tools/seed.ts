@@ -46,7 +46,8 @@ for (let i = 0; i < N; i += BATCH) {
     let d2 = 1 + Math.floor(rnd() * 30); if (d2 === d1) d2 = (d1 % 30) + 1;
     let d3 = 1 + Math.floor(rnd() * 30); while (d3 === d1 || d3 === d2) d3 = (d3 % 30) + 1;
     return {
-      id: uuid(), fullName: `Candidate ${i + j + 1}`, dob: `${1985 + Math.floor(rnd() * 20)}-${String(1 + Math.floor(rnd() * 12)).padStart(2, "0")}-${String(1 + Math.floor(rnd() * 28)).padStart(2, "0")}`,
+      // Unique per (seed, index): candidates are unique by mobile.
+      id: uuid(), fullName: `Candidate ${i + j + 1}`, mobile: `${6 + (Number(values.seed) % 4)}${String(i + j).padStart(9, "0")}`, dob: `${1985 + Math.floor(rnd() * 20)}-${String(1 + Math.floor(rnd() * 12)).padStart(2, "0")}-${String(1 + Math.floor(rnd() * 28)).padStart(2, "0")}`,
       appliedAt: new Date(Date.UTC(2026, 8, 1) + (i + j) * 2000).toISOString(),
       districtPrefs: [d1, d2, d3], needsGroundFloor: rnd() < 0.01, needsScribe: rnd() < 0.002,
       feeWaiver: rnd() < Number(values["waiver-rate"]),

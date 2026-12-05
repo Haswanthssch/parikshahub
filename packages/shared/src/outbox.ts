@@ -27,8 +27,11 @@ export interface Publisher {
   publish(e: EventEnvelope): Promise<void>;
 }
 
-export async function appendOutbox(tx: Tx, e: EventEnvelope): Promise<void> {
-  await tx.insert(outbox).values({ eventId: e.eventId, routingKey: routingKey(e), envelope: e });
+/** Writes one or more events in the caller's transaction (one INSERT, ids in the given order). */
+export async function appendOutbox(tx: Tx, e: EventEnvelope | EventEnvelope[]): Promise<void> {
+  const list = Array.isArray(e) ? e : [e];
+  if (!list.length) return;
+  await tx.insert(outbox).values(list.map((x) => ({ eventId: x.eventId, routingKey: routingKey(x), envelope: x })));
 }
 
 export function createRelay(o: {
