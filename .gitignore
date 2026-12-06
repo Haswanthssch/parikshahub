@@ -7,3 +7,7 @@ dist/
 skills-lock.json
 *.pdf
 coverage/
+
+# curl cookie jars from local testing
+*.txt
+!**/requirements*.txt
