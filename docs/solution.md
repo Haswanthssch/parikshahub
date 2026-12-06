@@ -133,7 +133,7 @@ The long forms are in `docs/adr/`.
 |---|---|---|---|
 | 1 | Gateway timeout, double callback, one an hour late | **pass** | `tests/e2e/payment*.test.ts`, property test (2000 random sequences), runner 1 |
 | 2 | Allocation for 9 lakh: no overfill, accessibility met, identical rerun | **pass** | Pure function: 9 lakh in 1.2 s (unit test). End to end at 2 lakh with the worker SIGKILLed mid-run. Runner 2 asserts redelivery and an identical output hash. |
-| 3 | Centre of 900 cancels three days before | not yet | planned |
+| 3 | Centre of 900 cancels three days before | cut (time) | not built |
 | 4 | 9 lakh admit cards, worker killed halfway | **pass** | e2e test. Measured at 2 lakh: 206,031 cards, one worker crashed and one SIGKILLed, 0 missing, 0 duplicates. Runner 4. |
 | 5 | Photo update after generation jumps the queue | **pass** | e2e test asserts the urgent card is ready while bulk chunks are still queued |
 | 6 | Thousands poll card status during generation | **pass** | e2e test: 500 concurrent polls, all 200, each with a queue position |
@@ -144,8 +144,8 @@ The long forms are in `docs/adr/`.
 | 11 | Scoring worker crashes while re-scoring 3 lakh sheets | **pass** | Measured: 3 lakh scored with a SIGKILL in 94 s, a revised key for 1 lakh re-scored and re-normalised in 53 s, DLQs empty. Runner 11 (crash switch and SIGKILL). |
 | 12 | Results live at the minute; lookups survive scoring down | **pass** | Visibility from the settable clock; Redis read model with DB fallback. Runner 12: with scoring-api and scoring-worker stopped, 5,000/5,000 lookups at the minute (p50 83-90 ms, p95 192-611 ms on a laptop). e2e `results.test.ts`. |
 | 13 | 9 lakh SMS at 100/s, 2% dropped | **pass** (at 1,500) | Runner 13: WhatsApp down, all 1,500 sent by SMS at 100/s, 33 silently dropped, found by missing receipts and reached on WhatsApp once it was back; 0 duplicates in either vendor ledger. Property test of the channel decision; e2e. |
-| 14 | Corrected revision, a department down for a day | not yet | likely cut |
-| 15 | Late, out-of-order attendance | not yet | likely cut |
+| 14 | Corrected revision, a department down for a day | cut (time) | not built; intended design in events.md |
+| 15 | Late, out-of-order attendance | cut (time) | not built |
 | 16 | Corrupt sheet does not block, someone is told | **pass** | Decoded with a CRC; corrupt sheets become an alert row and never retry forever. Runner 10 and 11. |
 | 17 | Event shape change, old and new side by side | partial | Envelopes carry a `version` and routing keys are `<type>.v<n>`; no second version exists yet |
 | 18 | Merit list rebuilt from history | **pass** | Total merit order (property test); rebuild recomputes from scoring's immutable normalisation and compares hashes. Runner 12/18: 3,000 rows deleted, rebuilt, identical hash. |
