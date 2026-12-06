@@ -15,7 +15,7 @@ It was built as the Algohire full-stack take-home assignment.
 
 > **No live URL, per Algohire's update (5 Dec 2026).** The system runs locally with one command. A scaled-down setup is load tested, and [docs/operations.md](docs/operations.md) explains how it grows to full size.
 >
-> 🎥 **Video walkthrough (≤ 3 min):** _VIDEO_LINK_
+> 🎥 **Video walkthrough (2:44):** [docs/demo/parikshahub-demo.mp4](docs/demo/parikshahub-demo.mp4) (narrated with a computer voice; every output shown is from a real run)
 
 ---
 
