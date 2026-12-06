@@ -162,11 +162,12 @@ The long forms are in `docs/adr/`.
 | 6, 7 | yes | gate tests; e2e; checker: keys final before the request, no newer normalisation, every mark in the list, early lookups probed; revision sequence, reasons, merit hash unchanged (a planted silent change made it FAIL) |
 | 8 | admit cards: yes | e2e plus checker (random sample of replaced cards through the public QR endpoint, with a positive control) |
 | 9 | yes | unique (candidate, notification, channel); checker: settled campaigns fully reached, vendor ledgers show no repeat delivery per channel |
-| 10 | not built yet | A1 (auth); the QR endpoint already reveals nothing personal |
+| 10 | **pass** | `packages/shared/src/auth.ts`: one deny-by-default gate in every service; candidates reach only their own records (`requireSelf`). Runner checker: logs in as a real applicant, asks for others' applications, seats, fees, admit cards, PDFs, results and marks (which exist for admin), all refused; e2e `auth.test.ts` |
 
 ## 7. Known bugs and limitations
 
-- **No authentication yet**, so `/admin/*` is open (A1 is next after results). Invariant 10 is not enforced until then.
+- **Auth (A1):** candidates log in with application id + DOB (10 failed tries lock that id for 15 min); staff with seeded demo users `admin`, `finance`, `expert`, `department`, `hub` (password `demo-pass`, local demo only). A 1-hour HS256 JWT in an HttpOnly cookie (or `Authorization: Bearer` for the hub machine) is checked locally by every service. `/internal/*` is open inside the compose network only (production: mTLS or a private network). Objection-fee and payment-attempt ids are random UUIDs, not tied to the session yet. Production would use the state's SSO/IdP with MFA for staff and OTP for candidates.
+- **Cut for time:** the web UI (the demo uses the API and runner), scenarios 3 (centre cancellation), 14 (departments and signed webhooks), 15 (late attendance) and 17 (two event versions side by side) are not built.
 - **Centre cancellation (3), department notifications (14), late attendance (15) and event versioning side by side (17) are not built yet** (see section 6).
 - Notification addresses are the candidate id (no real contact data); vendor receipts are not signed.
 - **The gateway simulator keeps its ledger in memory.** A restart empties it, and the checker then says the gateway side is unchecked.

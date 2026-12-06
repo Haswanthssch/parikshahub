@@ -27,8 +27,18 @@ export async function closeAll() {
   redis.disconnect();
 }
 
+/** Log in through the real endpoint and return the session cookie ("ph_session=..."). */
+export async function login(path: "/auth/staff" | "/auth/candidate", body: Record<string, string>) {
+  const r = await fetch(`${URL.reg}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`login ${path} -> ${r.status} ${await r.text()}`);
+  return r.headers.get("set-cookie")!.split(";")[0]!;
+}
+let admin: Promise<string> | undefined;
+/** The runner acts as the demo admin unless a call passes its own cookie (A1). */
+const adminCookie = () => (admin ??= login("/auth/staff", { username: "admin", password: process.env.STAFF_PASSWORD ?? "demo-pass" }));
+
 export async function http(method: string, url: string, body?: unknown, headers: Record<string, string> = {}) {
-  const r = await fetch(url, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body) });
+  const r = await fetch(url, { method, headers: { "content-type": "application/json", cookie: await adminCookie(), ...headers }, body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body) });
   const text = await r.text();
   let json: any; try { json = text ? JSON.parse(text) : undefined; } catch { json = text; }
   return { status: r.status, json };

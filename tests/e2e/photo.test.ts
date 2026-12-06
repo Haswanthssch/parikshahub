@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { apply, http, PNG, REG } from "./helpers.js";
+import { ADMIN, apply, http, PNG, REG } from "./helpers.js";
 
 
 const putPhoto = async (id: string, body: Buffer, type = "image/png") => {
-  const r = await fetch(`${REG}/applications/${id}/photo`, { method: "PUT", headers: { "content-type": type }, body: new Uint8Array(body) });
+  const r = await fetch(`${REG}/applications/${id}/photo`, { method: "PUT", headers: { ...ADMIN, "content-type": type }, body: new Uint8Array(body) });
   return { status: r.status, json: await r.json().catch(() => undefined) };
 };
 

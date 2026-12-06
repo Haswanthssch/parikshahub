@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { meritHash } from "../../services/results/src/merit.js";
-import { http, pg, redis, URL } from "./env.js";
+import { http, login, pg, redis, URL } from "./env.js";
 
 /**
  * Invariant checker: recounts every invariant from each service's own data (read-only) and the
@@ -251,7 +251,40 @@ async function i9(): Promise<Check> {
     detail: `${camps.length} campaigns (${settled.length} past 30 min, ${unreached.length} of them with unreached candidates${unreached.length ? `, e.g. ${unreached[0]!.key}: ${unreached[0]!.unreached}` : ""}; ${inFlight} still in flight); ${seen} vendor ledger entries, ${dups.length} duplicates${dups.length ? `: ${dups[0]}` : ""}` };
 }
 
-const notYet = (invariant: string, block: string): Check => ({ invariant, status: "N/A", detail: `not built yet (${block})` });
+/**
+ * Invariant 10: log in as one real applicant and ask for other people's records that exist (admin sees them):
+ * every one must be refused (403/404). Also: no session is 401 and a candidate on a staff route is 403.
+ */
+async function i10(): Promise<Check> {
+  const [me] = await rows<{ id: string; dob: string }>("registration", `select id, to_char(dob, 'YYYY-MM-DD') dob from applications order by random() limit 1`);
+  if (!me) return { invariant: "10 nobody sees another's data", status: "N/A", detail: "no applications yet" };
+  const cookie = await login("/auth/candidate", { applicationId: me.id, dob: me.dob });
+  const others = async (db: string, q: string) => (await rows<{ id: string; exam?: string }>(db, q, [me.id]));
+  const targets = [
+    ...(await others("registration", `select id from applications where id <> $1 order by random() limit 3`)).flatMap((o) =>
+      [`${URL.reg}/applications/${o.id}`, `${URL.reg}/applications/${o.id}/seat`, `${URL.pay}/fees/${o.id}`]),
+    ...(await others("admitcard", `select applicant_id id from admit_cards where status = 'valid' and applicant_id::text <> $1 order by random() limit 3`)).flatMap((o) =>
+      [`${URL.admit}/admit-cards/${o.id}`, `${URL.admit}/admit-cards/${o.id}/pdf`]),
+    ...(await others("results", `select candidate_id id, exam from entries where candidate_id <> $1 order by random() limit 3`)).map((o) =>
+      `${URL.results}/results/${o.exam}/candidates/${encodeURIComponent(o.id)}`),
+    ...(await others("scoring", `select candidate_id id, exam from sheets where candidate_id is not null and candidate_id <> $1 order by random() limit 3`)).map((o) =>
+      `${URL.scoring}/scoring/candidates/${encodeURIComponent(o.id)}?exam=${o.exam}`),
+  ];
+  const bad: string[] = [];
+  let real = 0;
+  for (const u of targets) {
+    if ((await http("GET", u)).status === 200) real++; // as admin: the record exists, so a refusal below is the auth check
+    const st = (await http("GET", u, undefined, { cookie })).status;
+    if (st !== 403 && st !== 404) bad.push(`${new globalThis.URL(u).pathname} -> ${st}`);
+  }
+  if ((await http("GET", `${URL.reg}/applications/${me.id}`, undefined, { cookie })).status !== 200) bad.push("own application not visible");
+  const anon = (await fetch(`${URL.reg}/admin/stats`)).status, asCand = (await http("GET", `${URL.reg}/admin/stats`, undefined, { cookie })).status;
+  if (anon !== 401) bad.push(`no session on /admin/stats -> ${anon}`);
+  if (asCand !== 403) bad.push(`candidate on /admin/stats -> ${asCand}`);
+  return { invariant: "10 nobody sees another's data", status: bad.length ? "FAIL" : "PASS",
+    detail: `as candidate ${me.id.slice(0, 8)}: ${targets.length} requests for others' records (${real} exist for admin), ${bad.length} let through${bad.length ? `: ${bad.slice(0, 3).join("; ")}` : ""}; staff route 401 without session, 403 as candidate` };
+}
+
 
 export async function checkInvariants(): Promise<Check[]> {
   const run = async (f: () => Promise<Check>, name: string) => f().catch((err: Error) => ({ invariant: name, status: "FAIL" as const, detail: `checker error: ${err.message}` }));
@@ -260,7 +293,7 @@ export async function checkInvariants(): Promise<Check[]> {
     await run(i6, "6"), await run(i7, "7"),
     await run(i8, "8"),
     await run(i9, "9"),
-    notYet("10 nobody sees another's data", "auth, A1"),
+    await run(i10, "10"),
   ];
 }
 

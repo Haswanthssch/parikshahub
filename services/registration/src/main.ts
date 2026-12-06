@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { appendOutbox, bootService, createObjectStore, express, HttpError, makeEvent } from "@ph/shared";
+import { appendOutbox, bootService, createObjectStore, express, HttpError, makeEvent, requireSelf } from "@ph/shared";
+import { authRoutes } from "./auth.js";
 import { eq, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -19,6 +20,7 @@ const { app, db, clock, broker } = svc;
 await startConsumers(broker, db);
 adminRoutes(app, db, clock);
 internalRoutes(app, db);
+authRoutes(app, db, svc.redis);
 const objects = await createObjectStore();
 
 const Mobile = z.string().regex(/^[6-9]\d{9}$/, "a 10-digit Indian mobile number");
@@ -84,7 +86,7 @@ app.post("/applications", async (req, res) => {
   res.status(result.status).json(publicRow);
 });
 
-app.get("/applications/:id", async (req, res) => {
+app.get("/applications/:id", requireSelf("id"), async (req, res) => {
   const id = z.uuid().parse(req.params.id);
   const [row] = await db.select().from(applications).where(eq(applications.id, id));
   if (!row) return void res.status(404).json({ error: "not found" });
@@ -102,7 +104,7 @@ const imageType = (b: Buffer) =>
  * and candidate.photo-updated.v1 commit together, so admit cards are regenerated exactly when
  * the photo really changed.
  */
-app.put("/applications/:id/photo", express.raw({ type: ["image/*", "application/octet-stream"], limit: "2mb" }), async (req, res) => {
+app.put("/applications/:id/photo", requireSelf("id"), express.raw({ type: ["image/*", "application/octet-stream"], limit: "2mb" }), async (req, res) => {
   const id = z.uuid().parse(req.params.id);
   const body = req.body as Buffer;
   const kind = Buffer.isBuffer(body) ? imageType(body) : undefined;

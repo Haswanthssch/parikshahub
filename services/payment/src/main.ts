@@ -1,4 +1,4 @@
-import { verifySignature } from "@ph/shared";
+import { requireSelf, verifySignature, type RequestHandler } from "@ph/shared";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { startConsumers } from "./consumers.js";
@@ -16,14 +16,17 @@ await startConsumers(broker, db, clock);
 const uuidParam = (v: unknown) => z.uuid().parse(v);
 
 // The exam fee (per applicant) and objection fees (per objection id) share one payment flow.
-for (const [base, purpose] of [["/fees", EXAM_FEE], ["/objection-fees", OBJECTION]] as const) {
-  app.get(`${base}/:id`, async (req, res) => {
+// Exam fee ids are applicant ids, so candidates are held to their own. Objection fee ids are random
+// objection ids (UUIDv4) known only to whoever filed it.
+const pass: RequestHandler = (_req, _res, next) => next();
+for (const [base, purpose, own] of [["/fees", EXAM_FEE, requireSelf("id")], ["/objection-fees", OBJECTION, pass]] as const) {
+  app.get(`${base}/:id`, own, async (req, res) => {
     const [row] = await db.select().from(feeAccounts).where(and(eq(feeAccounts.applicantId, uuidParam(req.params.id)), eq(feeAccounts.purpose, purpose)));
     if (!row) return void res.status(404).json({ error: "not found" });
     res.json(row);
   });
 
-  app.post(`${base}/:id/pay`, async (req, res) => {
+  app.post(`${base}/:id/pay`, own, async (req, res) => {
     const { status, attempt } = await startPayment(deps, uuidParam(req.params.id), purpose);
     res.status(status).json({
       attemptId: attempt.id,

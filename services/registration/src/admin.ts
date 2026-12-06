@@ -1,4 +1,4 @@
-import { appendOutbox, HttpError, makeEvent, type Clock, type Db, type Express } from "@ph/shared";
+import { appendOutbox, HttpError, makeEvent, requireSelf, type Clock, type Db, type Express } from "@ph/shared";
 import { eq, sql } from "drizzle-orm";
 
 import { z } from "zod";
@@ -98,7 +98,7 @@ export function adminRoutes(app: Express, db: Db, clock: Clock) {
     res.json({ ...run, check: run.status === "completed" ? await checkRun(db, id) : null });
   });
 
-  app.get("/applications/:id/seat", async (req, res) => {
+  app.get("/applications/:id/seat", requireSelf("id"), async (req, res) => {
     const seat = await seatOf(db, z.uuid().parse(req.params.id));
     if (!seat) throw new HttpError(404, "no seat allocated (yet)");
     res.json(seat);
