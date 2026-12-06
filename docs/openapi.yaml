@@ -1,0 +1,408 @@
+openapi: 3.1.0
+info:
+  title: ParikshaHub public and staff API
+  version: "1.0"
+  description: |
+    Every service is its own server (ports 4001–4007 locally); each path lists its server.
+    Auth (A1): log in at registration `/auth/*`, which sets the HttpOnly cookie `ph_session` (HS256 JWT, 1 hour).
+    Machine clients (the scan hub) may send `Authorization: Bearer <token>` instead.
+    Deny by default: every path below needs a session unless it is marked `security: []`.
+    Candidates reach only their own records (other people's ids return 404).
+    `/admin/*` is by role: admin everywhere; expert on `/admin/keys`, `/admin/scoring`, `/admin/normalisations`, `/admin/objections`; finance on `/admin/stats`; hub on `/hub/*`.
+    `/internal/*` (service to service) is not part of this API: it is reachable only inside the private network.
+    Errors are `{error, traceId}`; validation errors are 400 with `issues`.
+    The event and webhook contracts are in events.md.
+servers:
+  - { url: "http://localhost:4001", description: registration }
+security:
+  - session: []
+  - bearer: []
+
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: ph_session }
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    exam: { name: exam, in: path, required: true, schema: { type: string, pattern: "^[\\w.-]{1,40}$" } }
+    idPath: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+  schemas:
+    Session:
+      type: object
+      properties: { sub: { type: string }, role: { enum: [candidate, admin, finance, expert, department, hub] } }
+    NewApplication:
+      type: object
+      required: [fullName, mobile, dob, districtPrefs, needsGroundFloor, needsScribe, feeWaiver]
+      properties:
+        fullName: { type: string, maxLength: 200 }
+        mobile: { type: string, pattern: "^[6-9]\\d{9}$", description: "unique: a second application with the same mobile is a 409 with the existing id" }
+        dob: { type: string, format: date }
+        districtPrefs: { type: array, items: { type: integer, minimum: 1, maximum: 30 }, minItems: 3, maxItems: 3, description: distinct }
+        needsGroundFloor: { type: boolean }
+        needsScribe: { type: boolean }
+        feeWaiver: { type: boolean }
+    Error:
+      type: object
+      properties: { error: { type: string }, traceId: { type: string } }
+  responses:
+    "401": { description: no valid session, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    "403": { description: role not allowed, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    "404": { description: not found (also another candidate's record), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+paths:
+  # ---------- auth (registration) ----------
+  /auth/candidate:
+    post:
+      summary: Candidate login with application id + date of birth
+      security: []
+      description: 10 failed tries for one application id lock it for 15 minutes (429).
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [applicationId, dob], properties: { applicationId: { type: string, format: uuid }, dob: { type: string, format: date } } }
+      responses:
+        "200": { description: logged in; sets the ph_session cookie, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "401": { description: wrong id or DOB (same answer for both) }
+        "429": { description: too many failed tries }
+  /auth/staff:
+    post:
+      summary: Staff login (demo users admin, finance, expert, department, hub)
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [username, password], properties: { username: { type: string }, password: { type: string } } }
+      responses:
+        "200": { description: logged in; sets the ph_session cookie, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "401": { description: wrong username or password }
+        "429": { description: too many failed tries }
+  /auth/me:
+    get:
+      summary: Who am I
+      responses:
+        "200": { description: the session, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "401": { $ref: "#/components/responses/401" }
+  /auth/logout:
+    post:
+      summary: Clear the session cookie
+      security: []
+      responses: { "204": { description: logged out } }
+
+  # ---------- candidate: registration ----------
+  /applications:
+    post:
+      summary: Apply (public)
+      security: []
+      parameters:
+        - { name: idempotency-key, in: header, required: true, schema: { type: string, maxLength: 200 }, description: "same key + same body returns the original; same key + different body is 409" }
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/NewApplication" } } } }
+      responses:
+        "201": { description: created; emits application.submitted.v1 }
+        "200": { description: a retry of the same request }
+        "409": { description: key reused with a different body, or mobile already applied (body has applicationId) }
+  /applications/{id}:
+    get:
+      summary: Own application
+      parameters: [{ $ref: "#/components/parameters/idPath" }]
+      responses: { "200": { description: application }, "401": { $ref: "#/components/responses/401" }, "404": { $ref: "#/components/responses/404" } }
+  /applications/{id}/photo:
+    put:
+      summary: Upload or replace own photo (JPEG/PNG, ≤2 MB); regenerates the admit card
+      parameters: [{ $ref: "#/components/parameters/idPath" }]
+      requestBody: { content: { image/jpeg: { schema: { type: string, format: binary } }, image/png: { schema: { type: string, format: binary } } } }
+      responses: { "200": { description: "{photoVersion}" }, "404": { $ref: "#/components/responses/404" }, "415": { description: not a JPEG or PNG } }
+  /applications/{id}/seat:
+    get:
+      summary: Own allocated seat (centre, shift)
+      parameters: [{ $ref: "#/components/parameters/idPath" }]
+      responses: { "200": { description: seat }, "404": { description: no seat yet, or not yours } }
+
+  # ---------- candidate: payment ----------
+  /fees/{id}:
+    get:
+      summary: Own exam fee account (id = application id)
+      servers: [{ url: "http://localhost:4002", description: payment }]
+      parameters: [{ $ref: "#/components/parameters/idPath" }]
+      responses: { "200": { description: "fee account: status awaiting_payment | settled | waived" }, "404": { $ref: "#/components/responses/404" } }
+  /fees/{id}/pay:
+    post:
+      summary: Start (or resume) paying the exam fee; at most one charge is kept
+      servers: [{ url: "http://localhost:4002", description: payment }]
+      parameters: [{ $ref: "#/components/parameters/idPath" }]
+      responses: { "200": { description: existing attempt }, "201": { description: "{attemptId, status, amountPaise, payUrl}" }, "409": { description: already settled } }
+  /objection-fees/{id}:
+    get:
+      summary: Objection fee account (id = objection id)
+      servers: [{ url: "http://localhost:4002", description: payment }]
+      parameters: [{ $ref: "#/components/parameters/idPath" }]
+      responses: { "200": { description: fee account }, "404": { $ref: "#/components/responses/404" } }
+  /objection-fees/{id}/pay:
+    post:
+      summary: Pay an objection fee; refunded exactly once if the objection is upheld
+      servers: [{ url: "http://localhost:4002", description: payment }]
+      parameters: [{ $ref: "#/components/parameters/idPath" }]
+      responses: { "200": { description: existing attempt }, "201": { description: attempt started } }
+  /payments/attempts/{attemptId}:
+    get:
+      summary: A payment attempt and its refund, if any
+      servers: [{ url: "http://localhost:4002", description: payment }]
+      parameters: [{ name: attemptId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { "200": { description: attempt }, "404": { $ref: "#/components/responses/404" } }
+
+  # ---------- candidate: admit cards ----------
+  /admit-cards/{applicantId}:
+    get:
+      summary: Own admit card status (and links when ready)
+      servers: [{ url: "http://localhost:4003", description: admitcard }]
+      parameters: [{ name: applicantId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { "200": { description: "status, downloadUrl, verifyUrl" }, "404": { $ref: "#/components/responses/404" } }
+  /admit-cards/{applicantId}/pdf:
+    get:
+      summary: Own admit card PDF (the current valid version only)
+      servers: [{ url: "http://localhost:4003", description: admitcard }]
+      parameters: [{ name: applicantId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { "200": { description: PDF, content: { application/pdf: {} } }, "404": { description: not ready, or not yours } }
+  /verify/{token}:
+    get:
+      summary: Public QR check at the exam centre; reveals no personal data
+      security: []
+      servers: [{ url: "http://localhost:4003", description: admitcard }]
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: "{valid, status, centreCode, shift}; valid is false for replaced or revoked cards" }, "404": { description: not a genuine card } }
+
+  # ---------- candidate: scoring, objections, results ----------
+  /scoring/candidates/{candidateId}:
+    get:
+      summary: Own marks with full trace (sheet image hash, key version, normalisation, changed questions)
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      parameters:
+        - { name: candidateId, in: path, required: true, schema: { type: string } }
+        - { name: exam, in: query, required: true, schema: { type: string } }
+      responses: { "200": { description: trace }, "404": { $ref: "#/components/responses/404" } }
+  /objections:
+    post:
+      summary: File an answer key objection (then pay /objection-fees/{id}/pay)
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [candidateId, exam, shift, question, keyVersion, claim]
+              properties:
+                candidateId: { type: string, description: must be your own id }
+                exam: { type: string }
+                shift: { type: integer, minimum: 1, maximum: 3 }
+                question: { type: integer, minimum: 1, maximum: 300 }
+                keyVersion: { type: integer, minimum: 1 }
+                claim: { type: string, minLength: 3, maxLength: 2000 }
+      responses: { "201": { description: "filed; feeUrl" }, "200": { description: already filed (one per candidate and question) }, "403": { description: another candidate's id } }
+  /objections/{id}:
+    get:
+      summary: An objection and its status
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      parameters: [{ $ref: "#/components/parameters/idPath" }]
+      responses: { "200": { description: objection } }
+  /results/{exam}/candidates/{id}:
+    get:
+      summary: Own result, with every published revision and what changed; nothing before the publish minute
+      servers: [{ url: "http://localhost:4006", description: results }]
+      parameters: [{ $ref: "#/components/parameters/exam" }, { name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: "status published: rank, normalised, raw, history" }, "404": { description: "not-published, no-result, or not yours" } }
+
+  # ---------- staff: registration ----------
+  /admin/centres:
+    put:
+      summary: "Upsert centres (admin). Body: {centres: [{code, district, seatsPerShift, groundSeatsPerShift, scribeSlotsPerShift}]}"
+      responses: { "200": { description: ok }, "403": { $ref: "#/components/responses/403" } }
+  /admin/applications/bulk:
+    post:
+      summary: "Load applicants in bulk for demos and tests (admin). Body: {applicants: [...up to 5000]}"
+      responses: { "200": { description: inserted count } }
+  /admin/stats:
+    get:
+      summary: Applications, settled fees, centres (admin, finance)
+      responses: { "200": { description: "{applications, settled, centres}" }, "403": { $ref: "#/components/responses/403" } }
+  /admin/allocation/runs:
+    post:
+      summary: Request an allocation run (admin); deterministic from a snapshot
+      responses: { "202": { description: run id } }
+  /admin/allocation/runs/{id}:
+    get:
+      summary: Allocation run status (admin)
+      parameters: [{ $ref: "#/components/parameters/idPath" }]
+      responses: { "200": { description: run } }
+  /admin/allocation/runs/{id}/unallocated:
+    get:
+      summary: Applicants no seat could be found for (admin)
+      parameters: [{ $ref: "#/components/parameters/idPath" }]
+      responses: { "200": { description: list } }
+
+  # ---------- staff: admit cards ----------
+  /admin/admit-cards/releases:
+    post:
+      summary: "Release admit cards for an allocation run (admin). Body: {runId}"
+      servers: [{ url: "http://localhost:4003", description: admitcard }]
+      responses: { "202": { description: release }, "200": { description: already released } }
+  /admin/admit-cards/releases/{id}:
+    get:
+      summary: Release progress (admin)
+      servers: [{ url: "http://localhost:4003", description: admitcard }]
+      parameters: [{ $ref: "#/components/parameters/idPath" }]
+      responses: { "200": { description: "total, generated, failed" } }
+
+  # ---------- hub and staff: scan ----------
+  /hub/batches/{batchId}:
+    put:
+      summary: "Declare a batch manifest (hub). Body: {exam, hubId, shift, sheets: [{sheetId, sha256}]}; returns the sheets still missing"
+      servers: [{ url: "http://localhost:4004", description: scan }]
+      parameters: [{ name: batchId, in: path, required: true, schema: { type: string } }]
+      responses: { "201": { description: "declared; {missing: [...]}" }, "200": { description: already declared }, "409": { description: different manifest for the same batch } }
+    get:
+      summary: Batch status (hub)
+      servers: [{ url: "http://localhost:4004", description: scan }]
+      parameters: [{ name: batchId, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: "declared, received" } }
+  /hub/batches/{batchId}/sheets/{sheetId}:
+    put:
+      summary: Upload one sheet image (hub); header x-content-sha256 must match the bytes and the manifest
+      servers: [{ url: "http://localhost:4004", description: scan }]
+      parameters:
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+        - { name: sheetId, in: path, required: true, schema: { type: string } }
+        - { name: x-content-sha256, in: header, required: true, schema: { type: string } }
+      requestBody: { content: { image/png: { schema: { type: string, format: binary } } } }
+      responses: { "201": { description: stored }, "200": { description: duplicate (same bytes) }, "409": { description: different image for a stored sheet }, "422": { description: hash mismatch } }
+  /admin/scan/sheets/{sheetId}/replacement:
+    put:
+      summary: Replace a damaged sheet with a rescan (admin); header x-reason required; versioned and audited
+      servers: [{ url: "http://localhost:4004", description: scan }]
+      parameters: [{ name: sheetId, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: "{sheetVersion}" }, "400": { description: no reason } }
+  /admin/scan/stats:
+    get:
+      summary: Scan counts (admin)
+      servers: [{ url: "http://localhost:4004", description: scan }]
+      responses: { "200": { description: stats } }
+
+  # ---------- staff: scoring (expert) ----------
+  /admin/keys:
+    post:
+      summary: "Publish an answer key version (expert). Body: {exam, shift, answers: [{accept: [A-D], dropped?}], reason}"
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      responses: { "201": { description: key version } }
+  /admin/keys/{exam}/{shift}/{version}/final:
+    post:
+      summary: Mark a key version final (expert); results can publish only on final keys
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      parameters:
+        - { $ref: "#/components/parameters/exam" }
+        - { name: shift, in: path, required: true, schema: { type: integer } }
+        - { name: version, in: path, required: true, schema: { type: integer } }
+      responses: { "200": { description: finalised } }
+  /admin/scoring/reviews:
+    get:
+      summary: Manual review queue (expert); ?exam=
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      responses: { "200": { description: sheets awaiting review } }
+  /admin/scoring/reviews/{sheetId}:
+    post:
+      summary: "Submit a manual reading (expert). Body: {marks: [\"A\"|\"\"|...], reviewer}"
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      parameters: [{ name: sheetId, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: scored } }
+  /admin/normalisations:
+    post:
+      summary: "Compute a normalisation version for an exam (expert). Body: {exam}"
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      responses: { "201": { description: new version }, "200": { description: unchanged } }
+  /admin/scoring/exams/{exam}:
+    get:
+      summary: Exam scoring summary (expert)
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      parameters: [{ $ref: "#/components/parameters/exam" }]
+      responses: { "200": { description: summary } }
+  /admin/scoring/exams/{exam}/candidates:
+    get:
+      summary: Candidates' marks by shift (expert); ?shift=&limit=
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      parameters: [{ $ref: "#/components/parameters/exam" }]
+      responses: { "200": { description: page } }
+  /admin/scoring/alerts:
+    get:
+      summary: Corrupt or unreadable sheets (expert); ?exam=
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      responses: { "200": { description: alerts } }
+  /admin/objections:
+    get:
+      summary: Objections for a question (expert); ?exam=&shift=&question=&after=&limit=
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      responses: { "200": { description: page } }
+  /admin/objections/decisions:
+    post:
+      summary: "Decide a question (expert). Body: {exam, shift, question, upheld, reason}; upheld refunds every paid objector once"
+      servers: [{ url: "http://localhost:4005", description: scoring }]
+      responses: { "200": { description: decided } }
+
+  # ---------- staff: results ----------
+  /admin/results/publications:
+    post:
+      summary: "Request publication at a future minute (admin). Body: {exam, normalisationVersion, publishAt, reason}"
+      servers: [{ url: "http://localhost:4006", description: results }]
+      responses: { "202": { description: new revision }, "200": { description: same request again }, "409": { description: not publishable (keys not final, sheets missing) } }
+  /admin/results/{exam}:
+    get:
+      summary: Revisions of an exam (admin)
+      servers: [{ url: "http://localhost:4006", description: results }]
+      parameters: [{ $ref: "#/components/parameters/exam" }]
+      responses: { "200": { description: revisions } }
+  /admin/results/{exam}/revisions/{rev}/merit:
+    get:
+      summary: Merit list page (admin); never before the publish minute; ?afterRank=&limit=
+      servers: [{ url: "http://localhost:4006", description: results }]
+      parameters: [{ $ref: "#/components/parameters/exam" }, { name: rev, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: page } }
+    delete:
+      summary: Delete a merit list (admin; drill for scenario 18)
+      servers: [{ url: "http://localhost:4006", description: results }]
+      parameters: [{ $ref: "#/components/parameters/exam" }, { name: rev, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: deleted } }
+  /admin/results/{exam}/revisions/{rev}/rebuild:
+    post:
+      summary: Rebuild a merit list from history and check it against the published hash (admin)
+      servers: [{ url: "http://localhost:4006", description: results }]
+      parameters: [{ $ref: "#/components/parameters/exam" }, { name: rev, in: path, required: true, schema: { type: integer } }]
+      responses: { "202": { description: queued } }
+  /admin/results/{exam}/read-model/reload:
+    post:
+      summary: Reload the Redis read model from Postgres (admin)
+      servers: [{ url: "http://localhost:4006", description: results }]
+      parameters: [{ $ref: "#/components/parameters/exam" }]
+      responses: { "200": { description: reloaded } }
+
+  # ---------- staff: notifications ----------
+  /admin/notifications/campaigns:
+    post:
+      summary: "Start a campaign by hand (admin). Body: {key, exam, revision, candidateIds?, publishAt?}"
+      servers: [{ url: "http://localhost:4007", description: notification }]
+      responses: { "201": { description: started }, "200": { description: same key again } }
+  /admin/notifications/campaigns/{key}:
+    get:
+      summary: Campaign progress per channel (admin)
+      servers: [{ url: "http://localhost:4007", description: notification }]
+      parameters: [{ name: key, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: progress } }
+
+  # ---------- webhooks (authenticate themselves, see events.md) ----------
+  /gateway/callback:
+    post:
+      summary: Payment gateway callback; x-gateway-signature = HMAC-SHA256 of the raw body
+      security: []
+      servers: [{ url: "http://localhost:4002", description: payment }]
+      responses: { "200": { description: applied or duplicate }, "401": { description: bad signature }, "422": { description: amount mismatch } }
+  /vendor/receipts/{channel}:
+    post:
+      summary: SMS / WhatsApp delivery receipt (not signed yet)
+      security: []
+      servers: [{ url: "http://localhost:4007", description: notification }]
+      parameters: [{ name: channel, in: path, required: true, schema: { enum: [sms, whatsapp] } }]
+      responses: { "200": { description: "{applied}" } }

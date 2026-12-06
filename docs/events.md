@@ -135,6 +135,41 @@ Delivery rules:
 - **Payload:** `{ campaignKey, channel: "whatsapp" | "sms", messageIds: uuid[≤100] }`
 - **Consumers:** `notification.send` (worker, prefetch 8, retry tiers 1, 2, 5, 10, 30 s, max 20 attempts). Each message takes a token from the channel's Redis bucket and goes to the vendor with its id as the idempotency key. The job is retried while any message is still `queued` (throttled, or refused fewer than 3 times).
 
+## Retry rules per queue
+Defaults: prefetch 32, handler timeout 60 s, retry tiers 1 s, 5 s, 30 s, 2 min, then `Q.dlq` (5 attempts). "Inbox" means the handler runs inside `idempotent()`: the event id is recorded in the same transaction as the effect, so a redelivery does nothing.
+
+| Queue | Consumer | Prefetch | Timeout | Retries | Duplicate safety |
+|---|---|---|---|---|---|
+| `payment.application-submitted` | payment-api | 32 | 60 s | default | inbox |
+| `payment.objection-filed`, `payment.objection-upheld` | payment-api | 32 | 60 s | default | inbox |
+| `payment.refund-worker` | payment-refund | 5 | 60 s | default | gateway idempotency key = `refundId` |
+| `registration.fee-settled` | registration-api | 32 | 60 s | default | inbox |
+| `registration.allocation-worker` | allocation-worker | 1 | 15 min | default | run is deterministic from its snapshot; a rerun gives the same seats (invariant 3) |
+| `admitcard.release` | admitcard-worker | 1 | 15 min | default | release row per run (unique) |
+| `admitcard.generate` (priority 0–10) | admitcard-worker | 1 | 10 min | default | one valid card per candidate (DB index) |
+| `admitcard.photo-updated` | admitcard-worker | 32 | 60 s | default | inbox |
+| `scoring.sheet-received` | scoring-worker | 32 | 60 s | default | one score per (sheet, sheet version, key version) (primary key) |
+| `scoring.key-published` | scoring-worker | 1 | 10 min | default | one row per (exam, shift, key version) (primary key) |
+| `scoring.rescore` | scoring-worker | 4 | 10 min | default | one row per (exam, shift, key version, chunk) (primary key) |
+| `scoring.objection-paid` | scoring-worker | 32 | 60 s | default | status transition guard |
+| `results.build` | results-worker | 1 | 15 min | default | revision row is the lock; rebuild compares the merit hash |
+| `notification.result-published` | notification-worker | 32 | 60 s | default | inbox |
+| `notification.campaign` | notification-worker | 1 | 10 min | default | cursor stored on the campaign row |
+| `notification.send` | notification-worker | 8 | 5 min | 1, 2, 5, 10, 30 s; max 20 attempts | vendor idempotency key = message id |
+
+To scale a consumer, run more copies (`docker compose up -d --scale scoring-worker=4 --no-deps scoring-worker`): they compete on the same queue.
+
+## Authentication on webhooks and internal calls
+- Browser and staff calls carry the session cookie `ph_session` (HS256 JWT, 1 hour). Machine clients such as the hub send `Authorization: Bearer <token>` with role `hub`.
+- `/internal/*` (service-to-service reads) needs no session and is reachable only inside the compose network. In production it belongs on a private network or behind mTLS.
+- Webhooks authenticate themselves: the gateway callback by HMAC; vendor receipts are not signed yet (see below).
+
+## How a department verifies a notification (scenario 14: not built)
+Scenario 14 (departments receiving signed result webhooks and surviving a day-long outage) was cut for time. The intended design:
+- Each department registers a webhook URL and gets its own secret.
+- We send `POST` with `x-ph-signature = hex HMAC-SHA256(secret, timestamp + "." + raw body)` and `x-ph-timestamp`. The department recomputes the HMAC, compares in constant time, and rejects a timestamp older than 5 minutes (replay).
+- Delivery runs from an outbox per department with retries for up to 48 hours. The event id is the idempotency key, so a department that was down for a day receives everything once, in revision order.
+
 ## Unrouted events
 - The `ph.events` exchange has the alternate exchange `ph.unrouted` (fanout) → queue `ph.unrouted`, max length 100,000, oldest dropped first.
 - An event no queue is bound to lands there instead of being dropped, for example a new version nobody consumes yet.
