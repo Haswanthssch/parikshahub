@@ -1,4 +1,4 @@
-import { appendOutbox, HttpError, makeEvent } from "@ph/shared";
+import { appendOutbox, HttpError, makeEvent, requireSelf } from "@ph/shared";
 import { and, asc, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 import { deleteMerit, requestPublication } from "./build.js";
@@ -16,13 +16,13 @@ const revision = async (exam: string, rev: number) => {
   return r;
 };
 
-// Public (candidate-only once auth lands, A1). Never cached across the publish minute.
-svc.app.get("/results/:exam/candidates/:id", async (req, res) => {
+// Candidates see only their own result (requireSelf); staff any. Never cached across the publish minute.
+svc.app.get("/results/:exam/candidates/:id", requireSelf("id"), async (req, res) => {
   const r = await lookup(deps, Exam.parse(req.params.exam), z.string().min(1).max(100).parse(req.params.id));
   res.set("cache-control", "no-store").status(r.status === "published" ? 200 : 404).json(r);
 });
 
-// Staff only (A1).
+// Staff only (authGate: /admin is admin).
 svc.app.post("/admin/results/publications", async (req, res) => {
   const b = z.object({ exam: Exam, normalisationVersion: z.number().int().min(1), publishAt: z.iso.datetime({ offset: true }), reason: z.string().max(500) }).parse(req.body);
   const r = await requestPublication(deps, { ...b, publishAt: new Date(b.publishAt) });

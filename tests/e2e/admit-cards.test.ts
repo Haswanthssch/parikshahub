@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { connectBroker, createLogger, makeEvent, Redis } from "@ph/shared";
 import { afterAll, describe, expect, it } from "vitest";
-import { eventually, http, mobile, PNG, REG } from "./helpers.js";
+import { ADMIN, eventually, http, mobile, PNG, REG } from "./helpers.js";
 
 const ADMIT = process.env.ADMITCARD_URL ?? "http://localhost:4003";
 const AMQP_URL = process.env.AMQP_URL ?? "amqp://ph:ph@localhost:5672";
@@ -49,7 +49,7 @@ describe("C3: admit cards (scenarios 4, 5, 6; invariant 8)", () => {
 
     // Scenario 5: a candidate near the end of the run updates their photo; their card overtakes the bulk run.
     const late = ids.at(-1)!; // ids are sorted and the run is enqueued in id order
-    await fetch(`${REG}/applications/${late}/photo`, { method: "PUT", headers: { "content-type": "image/png" }, body: new Uint8Array(PNG) });
+    await fetch(`${REG}/applications/${late}/photo`, { method: "PUT", headers: { ...ADMIN, "content-type": "image/png" }, body: new Uint8Array(PNG) });
 
     // It overtakes the bulk run: its new-photo card is ready while bulk chunks are still queued.
     const jumped = await eventually(async () => {
@@ -67,14 +67,14 @@ describe("C3: admit cards (scenarios 4, 5, 6; invariant 8)", () => {
     // The photo-updated card exists as a new version; every card downloads as a PDF.
     const lateCard = await status(late);
     expect(lateCard).toMatchObject({ status: "ready" });
-    const pdf = await fetch(`${ADMIT}/admit-cards/${late}/pdf`);
+    const pdf = await fetch(`${ADMIT}/admit-cards/${late}/pdf`, { headers: ADMIN });
     expect(Buffer.from(await pdf.arrayBuffer()).subarray(0, 4).toString()).toBe("%PDF");
 
     // Invariant 8: a replaced card's QR shows invalid; the public check reveals nothing personal.
     const ok = (await http("GET", local(v1Token))).json;
     expect(ok).toMatchObject({ valid: true });
     expect(JSON.stringify(ok)).not.toContain("Card 0");
-    await fetch(`${REG}/applications/${ids[0]}/photo`, { method: "PUT", headers: { "content-type": "image/png" }, body: new Uint8Array(PNG) });
+    await fetch(`${REG}/applications/${ids[0]}/photo`, { method: "PUT", headers: { ...ADMIN, "content-type": "image/png" }, body: new Uint8Array(PNG) });
     const v2 = await eventually(async () => { const s = await status(ids[0]!); return s.verifyUrl !== v1Token && s.version >= 2 && s; }, 60_000, "reissued card");
     expect((await http("GET", local(v1Token))).json).toMatchObject({ valid: false, status: "replaced" });
     expect((await http("GET", local(v2.verifyUrl))).json).toMatchObject({ valid: true });

@@ -1,4 +1,4 @@
-import { HttpError } from "@ph/shared";
+import { HttpError, requireSelf, type Session } from "@ph/shared";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { bootScoring } from "./deps.js";
@@ -76,7 +76,7 @@ svc.app.get("/admin/scoring/alerts", async (req, res) => {
 });
 
 // Candidate's own view (ownership enforced in auth block A1).
-svc.app.get("/scoring/candidates/:candidateId", async (req, res) => {
+svc.app.get("/scoring/candidates/:candidateId", requireSelf("candidateId"), async (req, res) => {
   const id = z.string().min(1).max(64).parse(req.params.candidateId);
   if (!req.query.exam) throw new HttpError(400, "exam is required");
   res.json(await candidateTrace(deps, Exam.parse(req.query.exam), id));
@@ -87,6 +87,8 @@ const Shift = z.coerce.number().int().min(1).max(3);
 const QuestionNo = z.coerce.number().int().min(1).max(300);
 svc.app.post("/objections", async (req, res) => {
   const b = z.object({ candidateId: z.string().min(1).max(64), exam: Exam, shift: Shift, question: QuestionNo, keyVersion: z.number().int().min(1), claim: z.string().trim().min(3).max(2000) }).parse(req.body);
+  const s = res.locals.session as Session;
+  if (s.role === "candidate" && b.candidateId !== s.sub) throw new HttpError(403, "you can only object for yourself");
   const r = await fileObjection(deps, b);
   res.status(r.created ? 201 : 200).json({ ...r.objection, feeUrl: `/objection-fees/${r.objection.id}` });
 });

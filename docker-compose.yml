@@ -16,6 +16,8 @@ x-node-defaults: &node
     GATEWAY_URL: http://simulators:4100
     GATEWAY_SECRET: dev-gateway-secret # local demo only; deployment sets a real secret
     QR_SECRET: dev-qr-secret # local demo only; deployment sets a real secret
+    AUTH_SECRET: dev-auth-secret # local demo only: signs session tokens; production sets a real secret
+    STAFF_PASSWORD: demo-pass # the demo staff logins (admin, finance, expert, department, hub)
     REGISTRATION_URL: http://registration-api:4001
     SCAN_URL: http://scan-api:4004
     SCORING_URL: http://scoring-api:4005

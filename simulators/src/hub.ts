@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { encodeSheet, express } from "@ph/shared";
+import { encodeSheet, express, signSession } from "@ph/shared";
+
+// The hub is a machine client: it holds a service credential (here a hub session signed with the shared secret).
+const hubAuth = () => ({ authorization: `Bearer ${signSession({ sub: "hub-sim", role: "hub" })}` });
 import { z } from "zod";
 
 /**
@@ -47,7 +50,7 @@ export function createHubSim(o: { scanUrl: string }) {
     const p = Upload.parse(req.body);
     const list = generateSheets(p);
     const base = `${o.scanUrl}/hub/batches/${encodeURIComponent(p.batchId)}`;
-    const decl = await fetch(base, { method: "PUT", headers: { "content-type": "application/json" },
+    const decl = await fetch(base, { method: "PUT", headers: { "content-type": "application/json", ...hubAuth() },
       body: JSON.stringify({ exam: p.exam, hubId: p.hubId, shift: p.shift, sheets: list.map(({ sheetId, sha256 }) => ({ sheetId, sha256 })) }) });
     if (!decl.ok) return void res.status(502).json({ error: `declare failed: ${decl.status} ${await decl.text()}` });
     const missing = new Set(((await decl.json()) as { missing: string[] }).missing);
@@ -60,7 +63,7 @@ export function createHubSim(o: { scanUrl: string }) {
         if (started >= Math.min(limit, todo.length)) return;
         const s = todo[started++]!;
         const r = await fetch(`${base}/sheets/${encodeURIComponent(s.sheetId)}`, {
-          method: "PUT", headers: { "content-type": "image/png", "x-content-sha256": s.sha256 }, body: new Uint8Array(s.bytes) })
+          method: "PUT", headers: { "content-type": "image/png", "x-content-sha256": s.sha256, ...hubAuth() }, body: new Uint8Array(s.bytes) })
           .catch((err: unknown) => ({ status: 0, err }));
         if (r.status === 201) uploaded++;
         else if (r.status === 200) duplicates++;

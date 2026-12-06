@@ -24,8 +24,14 @@ const uuid = () => {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 };
 
+// Staff routes need a session (A1): log in once as the demo admin.
+const login = await fetch(`${REG}/auth/staff`, { method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ username: "admin", password: process.env.STAFF_PASSWORD ?? "demo-pass" }) });
+if (!login.ok) throw new Error(`admin login → ${login.status}`);
+const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+
 async function call(method: string, path: string, body: unknown) {
-  const r = await fetch(REG + path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const r = await fetch(REG + path, { method, headers: { "content-type": "application/json", cookie }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(`${method} ${path} → ${r.status} ${await r.text()}`);
   return r.json();
 }
@@ -35,7 +41,7 @@ const centres = Array.from({ length: Number(values.centres) }, (_, i) => {
   return { code: `C${String(i + 1).padStart(3, "0")}`, district: (i % 30) + 1, seatsPerShift: seats, groundSeatsPerShift: Math.floor(seats * 0.2), scribeSlotsPerShift: 5 };
 });
 await call("PUT", "/admin/centres", { centres });
-const before = (await (await fetch(`${REG}/admin/stats`)).json()) as { settled: number };
+const before = (await (await fetch(`${REG}/admin/stats`, { headers: { cookie } })).json()) as { settled: number };
 let expectSettled = 0;
 
 const t0 = Date.now();
@@ -60,7 +66,7 @@ for (let i = 0; i < N; i += BATCH) {
 }
 console.log(`seeded ${N} applicants in ${((Date.now() - t0) / 1000).toFixed(1)} s; waiting for fee settlement...`);
 for (;;) {
-  const s = (await (await fetch(`${REG}/admin/stats`)).json()) as { applications: number; settled: number };
+  const s = (await (await fetch(`${REG}/admin/stats`, { headers: { cookie } })).json()) as { applications: number; settled: number };
   const done = s.settled - before.settled;
   console.log(`settled ${done}/${expectSettled} new waived applicants`);
   if (done >= expectSettled) break;

@@ -18,10 +18,21 @@ export const applicationBody = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** Log in through the real endpoint; returns the session cookie ("ph_session=...") to send back. */
+export async function login(path: "/auth/staff" | "/auth/candidate", body: Record<string, string>) {
+  const r = await fetch(`${REG}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`login ${path} -> ${r.status} ${await r.text()}`);
+  return r.headers.get("set-cookie")!.split(";")[0]!;
+}
+/** The suite acts as admin unless a test passes its own cookie (A1: every non-public route needs a session). */
+export const ADMIN = { cookie: await login("/auth/staff", { username: "admin", password: process.env.STAFF_PASSWORD ?? "demo-pass" }) };
+export const asCandidate = async (applicationId: string, dob = "2000-01-15") =>
+  ({ cookie: await login("/auth/candidate", { applicationId, dob }) });
+
 export async function http(method: string, url: string, body?: unknown, headers: Record<string, string> = {}) {
   const res = await fetch(url, {
     method,
-    headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
+    headers: { ...ADMIN, ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
     body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
   });
   const text = await res.text();

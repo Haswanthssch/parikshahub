@@ -1,6 +1,7 @@
 import express, { type ErrorRequestHandler } from "express";
 import type { Logger } from "pino";
 import { ZodError } from "zod";
+import { authGate } from "./auth.js";
 import { currentTraceId, traceMiddleware } from "./trace.js";
 
 /** Error with an HTTP status, for expected client failures. */
@@ -25,6 +26,7 @@ export function createHttpApp(log: Logger, health: () => Promise<void>): express
       res.status(503).json({ ok: false });
     }
   });
+  app.use(authGate);
   return app;
 }
 
@@ -41,5 +43,5 @@ export function errorHandler(log: Logger): ErrorRequestHandler {
     res.status(500).json({ error: "internal error", traceId });
   };
 }
-export type { Express, Request, Response } from "express";
+export type { Express, Request, RequestHandler, Response } from "express";
 export { default as express } from "express";

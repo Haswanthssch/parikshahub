@@ -1,4 +1,4 @@
-import { appendOutbox, HttpError, makeEvent } from "@ph/shared";
+import { appendOutbox, HttpError, makeEvent, requireSelf } from "@ph/shared";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { bootAdmitcard } from "./deps.js";
@@ -46,7 +46,7 @@ app.get("/admin/admit-cards/releases/:id", async (req, res) => {
 });
 
 /** Where is my admit card? Cheap enough to serve thousands of polls during a bulk run. */
-app.get("/admit-cards/:applicantId", async (req, res) => {
+app.get("/admit-cards/:applicantId", requireSelf("applicantId"), async (req, res) => {
   const applicantId = z.uuid().parse(req.params.applicantId);
   const [card] = await db.select().from(admitCards).where(and(eq(admitCards.applicantId, applicantId), eq(admitCards.status, "valid")));
   // The candidate's request in the newest release that includes them.
@@ -67,7 +67,7 @@ app.get("/admit-cards/:applicantId", async (req, res) => {
   res.json({ status: !latest ? "not_released" : latest.status === "enqueuing" ? "preparing" : "not_allocated" });
 });
 
-app.get("/admit-cards/:applicantId/pdf", async (req, res) => {
+app.get("/admit-cards/:applicantId/pdf", requireSelf("applicantId"), async (req, res) => {
   const applicantId = z.uuid().parse(req.params.applicantId);
   const [card] = await db.select().from(admitCards).where(and(eq(admitCards.applicantId, applicantId), eq(admitCards.status, "valid")));
   if (!card) throw new HttpError(404, "admit card not ready yet");

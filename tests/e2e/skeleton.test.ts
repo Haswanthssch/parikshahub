@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { mobile } from "./helpers.js";
+import { ADMIN, mobile } from "./helpers.js";
 
 const REG = process.env.REGISTRATION_URL ?? "http://localhost:4001";
 const PAY = process.env.PAYMENT_URL ?? "http://localhost:4002";
@@ -28,7 +28,7 @@ async function apply(b: object, key = randomUUID(), traceId?: string) {
 async function feeFor(id: string, timeoutMs = 5000) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
-    const res = await fetch(`${PAY}/fees/${id}`);
+    const res = await fetch(`${PAY}/fees/${id}`, { headers: ADMIN });
     if (res.status === 200) return (await res.json()) as Record<string, unknown>;
     await new Promise((r) => setTimeout(r, 100));
   }

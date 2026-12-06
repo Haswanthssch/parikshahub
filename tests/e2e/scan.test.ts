@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createDb } from "@ph/shared";
 import { afterAll, describe, expect, it } from "vitest";
-import { http } from "./helpers.js";
+import { ADMIN, http } from "./helpers.js";
 
 const SCAN = process.env.SCAN_URL ?? "http://localhost:4004";
 const HUB = process.env.SIM_HUB_URL ?? "http://localhost:4101";
@@ -41,7 +41,7 @@ describe("C4: scan ingestion (scenario 7, invariant 4)", () => {
     const sheetId = (await batch(batchId)).sheets[0];
     const other = Buffer.from("89504e470d0a1a0a", "hex");
     const put = (body: Buffer, sha: string) => fetch(`${SCAN}/hub/batches/${batchId}/sheets/${sheetId}`, {
-      method: "PUT", headers: { "content-type": "image/png", "x-content-sha256": sha }, body: new Uint8Array(body) });
+      method: "PUT", headers: { ...ADMIN, "content-type": "image/png", "x-content-sha256": sha }, body: new Uint8Array(body) });
     expect((await put(other, "0".repeat(64))).status).toBe(422); // bytes don't match the sent hash
     const sha = (await import("node:crypto")).createHash("sha256").update(other).digest("hex");
     expect((await put(other, sha)).status).toBe(409); // a different image for a sheet we already hold
@@ -64,7 +64,7 @@ describe("C4: scan ingestion (scenario 7, invariant 4)", () => {
     const rescan = encodeSheet({ sheetId, candidateId: randomUUID(), shift: 1, marks: ["A"] });
     const sha = (await import("node:crypto")).createHash("sha256").update(rescan).digest("hex");
     const replace = (reason?: string) => fetch(`${SCAN}/admin/scan/sheets/${sheetId}/replacement`, {
-      method: "PUT", headers: { "content-type": "image/png", "x-content-sha256": sha, ...(reason ? { "x-reason": reason } : {}) }, body: new Uint8Array(rescan) });
+      method: "PUT", headers: { ...ADMIN, "content-type": "image/png", "x-content-sha256": sha, ...(reason ? { "x-reason": reason } : {}) }, body: new Uint8Array(rescan) });
     expect((await replace()).status).toBe(400); // a reason is required
     const r = await replace("rescanned: original image damaged");
     expect(r.status).toBe(200);
