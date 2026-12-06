@@ -193,6 +193,14 @@ services:
       timeout: 3s
       retries: 30
 
+  # docker compose --profile tools run --rm k6  -> result lookup load test (tools/load/results.js)
+  k6:
+    image: grafana/k6:0.54.0
+    profiles: ["tools"]
+    volumes: ["./tools/load:/scripts:ro"]
+    command: ["run", "/scripts/results.js"]
+    depends_on: { results-api: { condition: service_healthy } }
+
   # docker compose run --rm tests  -> full test suite inside the compose network
   tests:
     <<: *node
