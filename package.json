@@ -7,7 +7,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p .",
     "scenario": "node --import tsx tools/scenario.ts",
-    "load": "k6 run tools/load/results.js"
+    "load": "docker compose --profile tools run --rm k6"
   },
   "devDependencies": {
     "@ph/shared": "workspace:^",

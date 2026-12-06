@@ -14,15 +14,13 @@ _Updated as work lands. Plan for the current chunk: `docs/superpowers/plans/2026
 | C6 | Seeded scenario runner + invariant checker | all | Critical | done |
 | C7 | README, solution, openapi, events docs | — | Critical | solution.md done (D1); rest in D2 |
 | H1 | Results read model + publication minute | S12, I6 | High | done (R1) |
-| H2 | Notifications + SMS/WhatsApp simulators | S13, I9 | High | todo |
 | H3 | Objections + refunds (O1) | S9, I1 | High | done |
-| H1 | Results read model + publication minute | S12, I6 | High | todo |
 | H2 | Notifications + SMS/WhatsApp simulators | S13, I9 | High | done (N1) |
-| H3 | Objections + refunds | S9, I1 | High | todo |
 | H4 | Corrupt sheet → DLQ + alert | S16 | High | done (alert row) |
-| H5 | Centre cancellation | S3 | High | todo |
-| H6 | ~~Deployment~~ (dropped by Algohire), local k6 load test, operations doc, role UI | — | High | todo |
-| A* | Revisions + departments (S14), attendance (S15), merit rebuild (S18), review queue (S8), versioning (S17), trace view | — | Additional | todo |
+| H5 | Centre cancellation | S3 | High | cut (time) |
+| H6 | ~~Deployment~~ (dropped by Algohire), local k6 load test, operations doc, role UI | — | High | k6 + operations.md done (L1); UI cut |
+| A1 | Auth: sessions, roles, own data only | I10 | Critical | done (PR #12) |
+| A* | Revisions + departments (S14), attendance (S15), merit rebuild (S18), review queue (S8), versioning (S17), trace view | — | Additional | S8, S18 done; S14, S15, S17 cut |
 
 ## Done
 - C0 Task 1: infra compose (Postgres with 6 DBs, Redis, RabbitMQ, SeaweedFS) healthy via `docker compose up -d --wait`.
