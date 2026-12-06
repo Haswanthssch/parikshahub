@@ -49,7 +49,8 @@ curl -s -b admin.txt localhost:4001/admin/stats
 - [docs/solution.md](docs/solution.md): what is built, scenario and invariant results, and what was cut
 - [docs/operations.md](docs/operations.md): scaling, what breaks first, k6 numbers, monitoring, cost
 - [docs/design.md](docs/design.md): derived requirements and decisions
-- [docs/events.md](docs/events.md): event and queue catalogue
+- [docs/openapi.yaml](docs/openapi.yaml): every public, candidate and staff endpoint
+- [docs/events.md](docs/events.md): event and queue catalogue, retry rules per queue
 - [docs/adr/](docs/adr): architecture decision records
 - [docs/learn/](docs/learn): concept notes (outbox, inbox, retries, tracing)
 - [docs/STATUS.md](docs/STATUS.md): progress and known issues

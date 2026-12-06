@@ -25,7 +25,7 @@ const BulkApplicant = z.object({
   feeWaiver: z.boolean(),
 });
 
-/** Admin / demo routes. (Authentication is added in the auth chunk; see docs/STATUS.md.) */
+/** Admin / demo routes. The auth gate (packages/shared/src/auth.ts) allows /admin to staff only. */
 export function adminRoutes(app: Express, db: Db, clock: Clock) {
   app.put("/admin/centres", async (req, res) => {
     const list = z.object({ centres: z.array(CentreIn).min(1).max(2000) }).parse(req.body).centres;

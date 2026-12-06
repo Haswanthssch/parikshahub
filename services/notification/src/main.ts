@@ -7,7 +7,7 @@ import { applyReceipt, campaignStats, CHANNELS, createCampaign } from "./notify.
 const { svc, deps } = await bootNotification("notification", Number(process.env.PORT ?? 4007));
 const Key = z.string().regex(/^[\w.:-]{1,80}$/);
 
-// Staff only (auth block A1). Results starts campaigns through `result.published`; this is the manual path.
+// Staff only (admin, via the auth gate). Results starts campaigns through `result.published`; this is the manual path.
 svc.app.post("/admin/notifications/campaigns", async (req, res) => {
   const b = z.object({
     key: Key, exam: z.string().regex(/^[\w.-]{1,40}$/), revision: z.number().int().min(1),
